@@ -4,6 +4,12 @@
 
 ### Changed
 
+- ct2rs 0.10.4 -> ct2rs-sys 0.11.5. ct2rs 0.11 moved the raw CTranslate2
+  bindings that the NIF calls into the ct2rs-sys crate, and the NIF now
+  depends on that crate directly. The precompiled NIFs vendor CTranslate2
+  4.9.2 (was 4.8.5). `StorageView::new` now rejects a shape that holds more
+  or fewer values than its data, where CTranslate2 read past the buffer
+  before.
 - `onednn-src` 0.1.23 -> 0.1.24, which links the Arm KleidiAI library of
   oneDNN on aarch64 itself. The NIF crate drops the `build.rs` that linked
   it since 0.7.2, and its direct `onednn-src` dependency.
