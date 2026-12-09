@@ -23,3 +23,17 @@ target-dir = "target"
 # `ctranslate2::cpu::*<CpuIsa(0), ...>` symbol.
 CFLAGS_x86_64_unknown_linux_gnu = "-march=x86-64"
 CXXFLAGS_x86_64_unknown_linux_gnu = "-march=x86-64"
+
+# CTranslate2 4.9 takes the CUDA architectures and nvcc flags from CMake's
+# own CUDA support, which reads CUDAARCHS and CUDAFLAGS. Without them, nvcc
+# builds for its default sm_52, where the half-precision kernels do not
+# compile. The list is the one that CMake's `Common` gave CTranslate2 4.8
+# with CUDA 12: native code for 5.3 to 8.6, and PTX for 8.6 and newer GPUs.
+# nvcc no longer gets the host flags of the C++ build, so the CUDA objects
+# need their own `-fPIC` to link into the NIF. `-Xfatbin=-compress-all`
+# compresses the kernels, as the `cuda-small-binary` feature did.
+# TODO(revert: when ct2rs-sys sets CMAKE_CUDA_ARCHITECTURES and
+# CMAKE_CUDA_FLAGS): ct2rs-sys 0.11.5 still defines CUDA_ARCH_LIST and
+# CUDA_NVCC_FLAGS of the FindCUDA module, which CTranslate2 4.9 dropped.
+CUDAARCHS = "53-real;60-real;61-real;70-real;75-real;80-real;86"
+CUDAFLAGS = "-Xfatbin=-compress-all -Xcompiler=-fPIC"
