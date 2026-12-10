@@ -231,9 +231,9 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "ct2rs-sys"
-version = "0.11.5"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e95b5ee3f3907640a71a022dd93b4a09193b50c36b29d6c7940993a97e5b800"
+checksum = "f830ac34c96ac3ac423a2be6856aaa3824734bc414784ac42bf48e185c8af284"
 dependencies = [
  "anyhow",
  "cmake",
