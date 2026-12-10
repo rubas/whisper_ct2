@@ -11,6 +11,17 @@
 
 ### Changed
 
+- `transcribe/3` and `transcribe_batch/3` now cap each call at 16 Whisper
+  chunks in total, which is 8 minutes of 30 s windows, and return
+  `:invalid_request` above that before decoding PCM or allocating mel buffers.
+  Both functions run every chunk in one encoder pass, and CTranslate2 computes
+  encoder self-attention unfused on CPU and CUDA, so the previous 2 GiB
+  mel-buffer cap alone still allowed up to 2,236 chunks on 80-mel checkpoints
+  or 1,398 on 128-mel checkpoints. On `large` models, the attention score
+  tensor alone reaches hundreds of gigabytes there, compared to about 2.68 GiB
+  in f32 at 16 chunks. Long single recordings passed to `transcribe/3` share
+  this cap with `transcribe_batch/3` and must be split into smaller calls when
+  they exceed 16 chunks.
 - ct2rs 0.10.4 -> ct2rs-sys 0.11.5. ct2rs 0.11 moved the raw CTranslate2
   bindings that the NIF calls into the ct2rs-sys crate, and the NIF now
   depends on that crate directly. The precompiled NIFs vendor CTranslate2

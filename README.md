@@ -97,7 +97,8 @@ ffmpeg -i input.mp3 -ar 16000 -ac 1 -f f32le output.pcm
 ```
 
 The library splits audio longer than 30 s into Whisper windows. The encoder
-runs once for all chunks.
+runs once for all chunks, up to 16 chunks per call, which is 8 minutes of
+30 s windows. Longer audio returns `:invalid_request`.
 
 ### Batches and word timestamps
 
@@ -117,8 +118,10 @@ turns =
 ```
 
 `transcribe_batch/3` puts every chunk of every input into one encoder forward
-pass. `:word_timestamps` adds one batched DTW alignment pass and adds
-`%Word{}` entries to each segment.
+pass, up to 16 chunks in total across all inputs. Each clip uses at least one
+chunk, so split larger batches into separate calls to avoid `:invalid_request`.
+`:word_timestamps` adds one batched DTW alignment pass and adds `%Word{}`
+entries to each segment.
 
 ### Prompt and prefix
 
