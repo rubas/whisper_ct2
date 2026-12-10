@@ -26,22 +26,32 @@ use crate::tokens::{
     decode_ids, encode_plain, language_token, split_sub_segments, token_id,
 };
 
-/// Soft cap on the flat mel buffer (`total_chunks * n_mels * nb_max_frames`
-/// f32 elements) to keep `transcribe_batch` from OOM-killing the BEAM on a
-/// pathological caller. 2 GiB ≈ 537 M f32, well past any realistic batch:
-/// at the standard tiny config (80 mel × 3000 frames × 4 B) one chunk is
-/// 960 kB, so 2 GiB tolerates ~2200 chunks ≈ 18 h of audio in one call.
-/// Enforced by [`validate_feature_budget`] from sample counts alone, before
-/// any mel chunk is allocated. `Preprocessor::load` applies the same cap to
-/// the per-chunk pad buffer and the filterbank.
+/// Cap on total Whisper chunks encoded in one call. Because `transcribe_many`
+/// runs one encoder pass across every chunk of every input, bounding only the
+/// flat mel buffer leaves much larger encoder activations uncapped: at the
+/// 2 GiB mel cap, the first convolution alone reaches ~32 GiB on 80-mel
+/// `large` models (2,236 chunks) and ~20 GiB on 128-mel `large-v3` (1,398
+/// chunks). 128 chunks is 64 min of 30 s windows, keeps the first convolution
+/// output on `large` checkpoints (`d_model = 1280`, 3,000 frames, f32) at
+/// 1,966,080,000 bytes (~1.83 GiB), and still fits an hour-long recording
+/// (120 chunks) in one call. Enforced by [`validate_feature_budget`] from
+/// sample counts alone, before any PCM decode or mel allocation.
+pub(crate) const MAX_ENCODER_CHUNKS: usize = 128;
+
+/// Cap on the flat mel buffer (`total_chunks * n_mels * nb_max_frames` f32
+/// elements), plus the per-chunk pad buffer and mel filterbank build in
+/// `Preprocessor::load`. On standard Whisper configs (80 or 128 mel bins by
+/// 3,000 frames), [`MAX_ENCODER_CHUNKS`] binds first (117 MiB or 187.5 MiB).
+/// This byte cap still rejects oversized custom `preprocessor_config.json`
+/// shapes inside [`validate_feature_budget`] from sample counts alone, before
+/// any mel chunk is allocated.
 pub(crate) const MAX_FEATURE_BUFFER_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
-/// Validates the projected flat mel buffer for a batch against
-/// [`MAX_FEATURE_BUFFER_BYTES`] using sample counts alone, so an oversized
-/// batch is rejected before the mel chunks — the very allocation the cap
-/// is sized against — exist. The NIF layer calls this with `byte_len / 4`
-/// per input to reject before even the PCM is decoded. Returns the
-/// projected element count of the flat buffer.
+/// Validates the projected chunk count and flat mel buffer against
+/// [`MAX_ENCODER_CHUNKS`] and [`MAX_FEATURE_BUFFER_BYTES`] using sample counts
+/// alone, so an oversized single audio or batch is rejected before any PCM
+/// decode or mel allocation. The NIF layer calls this with `byte_len / 4` per
+/// input. Returns the projected element count of the flat buffer.
 pub(crate) fn validate_feature_budget(
     preprocessor: &Preprocessor,
     sample_lengths: impl IntoIterator<Item = usize>,
@@ -53,6 +63,12 @@ pub(crate) fn validate_feature_budget(
         total_chunks = total_chunks
             .checked_add(samples_len.div_ceil(preprocessor.n_samples))
             .ok_or_else(|| invalid_request("batch chunk count overflows usize"))?;
+    }
+    if total_chunks > MAX_ENCODER_CHUNKS {
+        return Err(invalid_request(format!(
+            "batch chunk count {total_chunks} exceeds {MAX_ENCODER_CHUNKS} chunk cap; \
+             split the input into smaller calls"
+        )));
     }
     let elements = total_chunks
         .checked_mul(n_mels)
@@ -640,21 +656,59 @@ mod tests {
     #[test]
     fn validate_feature_budget_pins_the_cap_boundary() {
         let preprocessor = tiny_preprocessor();
+        let chunk_elems = 80 * 3_000;
 
-        // One hour of 16 kHz audio = 120 chunks; well under the cap, and
-        // the projected element count must match the flat buffer exactly.
+        // One hour of 16 kHz audio is 120 chunks, under the cap, and the
+        // projected element count must match the flat buffer exactly.
         assert_eq!(
             validate_feature_budget(&preprocessor, [16_000 * 3600]).unwrap(),
-            120 * 80 * 3000
+            120 * chunk_elems
         );
 
-        // One 30 s chunk is 80 * 3000 * 4 B = 960 kB; 2236 chunks sit
-        // just under the 2 GiB cap, 2237 just over. The reject must come
-        // from sample counts alone — before any mel chunk exists.
-        assert!(validate_feature_budget(&preprocessor, vec![480_000_usize; 2236]).is_ok());
-        let err = validate_feature_budget(&preprocessor, vec![480_000_usize; 2237]).unwrap_err();
+        // The exact chunk cap passes and one chunk past fails from sample
+        // counts alone across full 30 s clips, 1-sample clips (each padded to
+        // a full window), and a single long audio.
+        for (ok_lengths, over_lengths) in [
+            (
+                vec![480_000_usize; MAX_ENCODER_CHUNKS],
+                vec![480_000_usize; MAX_ENCODER_CHUNKS + 1],
+            ),
+            (
+                vec![1_usize; MAX_ENCODER_CHUNKS],
+                vec![1_usize; MAX_ENCODER_CHUNKS + 1],
+            ),
+            (
+                vec![480_000 * MAX_ENCODER_CHUNKS],
+                vec![480_000 * MAX_ENCODER_CHUNKS + 1],
+            ),
+        ] {
+            assert_eq!(
+                validate_feature_budget(&preprocessor, ok_lengths).unwrap(),
+                MAX_ENCODER_CHUNKS * chunk_elems
+            );
+            let err = validate_feature_budget(&preprocessor, over_lengths).unwrap_err();
+            assert_eq!(kind_from_chain(&err), Some("invalid_request"));
+            assert!(format!("{err:#}").contains("exceeds"));
+        }
+
+        // Summing chunk counts rejects usize overflow instead of wrapping.
+        let one_sample_window = Preprocessor {
+            n_samples: 1,
+            ..tiny_preprocessor()
+        };
+        let err = validate_feature_budget(&one_sample_window, [usize::MAX, 1]).unwrap_err();
         assert_eq!(kind_from_chain(&err), Some("invalid_request"));
-        assert!(format!("{err:#}").contains("exceeds"));
+        assert!(format!("{err:#}").contains("overflows"));
+
+        // The mel-buffer byte cap still rejects oversized custom preprocessor
+        // shapes within `MAX_ENCODER_CHUNKS`.
+        let wide = Preprocessor {
+            feature_size: 200_000,
+            ..tiny_preprocessor()
+        };
+        let err = validate_feature_budget(&wide, [480_000]).unwrap_err();
+        assert_eq!(kind_from_chain(&err), Some("invalid_request"));
+        assert!(format!("{err:#}").contains("bytes exceeds"));
     }
 
     #[test]

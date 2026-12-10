@@ -599,9 +599,8 @@ fn nif_transcribe_batch<'a>(
 ) -> Term<'a> {
     let bytes_per_audio: Vec<&[u8]> = samples_bins.iter().map(Binary::as_slice).collect();
     let result = run_with_panic_protection(|| {
-        // Budget first: a batch tripping the 2 GiB mel cap carries roughly
-        // twice that in PCM, so reject before `decode_pcm_f32` duplicates
-        // every binary into a `Vec<f32>`.
+        // Budget first: reject an oversized batch before `decode_pcm_f32`
+        // copies every binary into a `Vec<f32>`.
         transcribe::validate_feature_budget(
             &model.preprocessor,
             bytes_per_audio.iter().map(|bytes| bytes.len() / 4),
