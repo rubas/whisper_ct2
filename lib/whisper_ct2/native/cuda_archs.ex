@@ -63,12 +63,9 @@ defmodule WhisperCt2.Native.CudaArchs do
   end
 
   defp cuda_path_nvcc do
-    with cuda_path when is_binary(cuda_path) <- System.get_env("CUDA_PATH"),
-         nvcc = Path.join([cuda_path, "bin", "nvcc"]),
-         true <- File.regular?(nvcc) do
-      nvcc
-    else
-      _ -> nil
+    case System.get_env("CUDA_PATH") do
+      nil -> nil
+      cuda_path -> [cuda_path, "bin", "nvcc"] |> Path.join() |> System.find_executable()
     end
   end
 end
