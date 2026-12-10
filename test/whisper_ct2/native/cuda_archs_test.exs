@@ -57,6 +57,11 @@ defmodule WhisperCt2.Native.CudaArchsTest do
       assert CudaArchs.env(["cuda"]) == []
     end
 
+    test "leaves an nvcc that fails to CMake", %{nvcc: nvcc} do
+      File.write!(nvcc, "#!/bin/sh\nexit 1\n")
+      assert CudaArchs.env(["cuda"]) == []
+    end
+
     test "leaves a build without CUDA alone" do
       assert CudaArchs.env(["dnnl"]) == []
     end

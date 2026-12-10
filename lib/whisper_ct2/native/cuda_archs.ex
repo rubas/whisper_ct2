@@ -17,14 +17,14 @@ defmodule WhisperCt2.Native.CudaArchs do
   The extra environment of the cargo build: `CUDAARCHS` with the
   architectures of `.cargo/config.toml` that the installed nvcc supports,
   when `features` build CUDA. A `CUDAARCHS` that is set already wins, as in
-  a plain cargo build. Without nvcc, CMake reports the missing toolkit.
+  a plain cargo build. Without a working nvcc, CMake reports the problem.
   """
   @spec env([String.t()]) :: [{String.t(), String.t()}]
   def env(features) do
     with true <- Enum.any?(features, &(&1 in @cuda_features)),
          nil <- System.get_env("CUDAARCHS"),
-         nvcc when is_binary(nvcc) <- nvcc() do
-      {gpu_codes, 0} = System.cmd(nvcc, ["--list-gpu-code"], env: [{"PATH", System.get_env("PATH", "")}])
+         nvcc when is_binary(nvcc) <- nvcc(),
+         {gpu_codes, 0} <- System.cmd(nvcc, ["--list-gpu-code"], env: [{"PATH", System.get_env("PATH", "")}]) do
       [{"CUDAARCHS", supported(@archs, gpu_codes)}]
     else
       _ -> []
@@ -52,8 +52,8 @@ defmodule WhisperCt2.Native.CudaArchs do
   # program, then from PATH, then from CUDA_PATH. A CUDACXX that names no
   # program is left to CMake to report.
   defp nvcc do
-    case System.get_env("CUDACXX") do
-      nil -> System.find_executable("nvcc") || cuda_path_nvcc()
+    case System.get_env("CUDACXX", "") do
+      "" -> System.find_executable("nvcc") || cuda_path_nvcc()
       cuda_cxx -> cuda_cxx |> program() |> System.find_executable()
     end
   end
