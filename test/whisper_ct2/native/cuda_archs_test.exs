@@ -40,11 +40,21 @@ defmodule WhisperCt2.Native.CudaArchsTest do
 
       System.put_env("CUDACXX", nvcc)
       System.delete_env("CUDAARCHS")
-      :ok
+      %{nvcc: nvcc}
     end
 
     test "narrows the CUDAARCHS of .cargo/config.toml to the installed nvcc" do
       assert CudaArchs.env(["dnnl", "cuda-dynamic"]) == [{"CUDAARCHS", "75-real;80-real;86"}]
+    end
+
+    test "takes the program of a CUDACXX with arguments", %{nvcc: nvcc} do
+      System.put_env("CUDACXX", nvcc <> " --forward-unknown-to-host-compiler")
+      assert CudaArchs.env(["cuda"]) == [{"CUDAARCHS", "75-real;80-real;86"}]
+    end
+
+    test "leaves a CUDACXX that names no program to CMake" do
+      System.put_env("CUDACXX", "/nonexistent/nvcc")
+      assert CudaArchs.env(["cuda"]) == []
     end
 
     test "leaves a build without CUDA alone" do

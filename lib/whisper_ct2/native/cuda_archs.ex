@@ -48,9 +48,18 @@ defmodule WhisperCt2.Native.CudaArchs do
   # "86-real" and "86" both name the architecture 86.
   defp arch(entry), do: entry |> String.split("-") |> hd()
 
-  # CMake takes nvcc from CUDACXX, then from CUDA_PATH, then from PATH.
+  # CMake takes nvcc from CUDACXX, which may carry arguments after the
+  # program, then from PATH, then from CUDA_PATH. A CUDACXX that names no
+  # program is left to CMake to report.
   defp nvcc do
-    System.get_env("CUDACXX") || cuda_path_nvcc() || System.find_executable("nvcc")
+    case System.get_env("CUDACXX") do
+      nil -> System.find_executable("nvcc") || cuda_path_nvcc()
+      cuda_cxx -> cuda_cxx |> program() |> System.find_executable()
+    end
+  end
+
+  defp program(cuda_cxx) do
+    if File.regular?(cuda_cxx), do: cuda_cxx, else: cuda_cxx |> String.split(" ", parts: 2) |> hd()
   end
 
   defp cuda_path_nvcc do
