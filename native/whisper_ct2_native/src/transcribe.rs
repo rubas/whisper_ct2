@@ -27,21 +27,22 @@ use crate::tokens::{
 };
 
 /// Cap on total Whisper chunks encoded in one call. Because `transcribe_many`
-/// runs one encoder pass across every chunk of every input, bounding only the
-/// flat mel buffer leaves much larger encoder activations uncapped: at the
-/// 2 GiB mel cap, the first convolution alone reaches ~32 GiB on 80-mel
-/// `large` models (2,236 chunks) and ~20 GiB on 128-mel `large-v3` (1,398
-/// chunks). 128 chunks is 64 min of 30 s windows, keeps the first convolution
-/// output on `large` checkpoints (`d_model = 1280`, 3,000 frames, f32) at
-/// 1,966,080,000 bytes (~1.83 GiB), and still fits an hour-long recording
-/// (120 chunks) in one call. Enforced by [`validate_feature_budget`] from
+/// runs one encoder pass across every chunk of every input and CTranslate2
+/// leaves `FusedAttention` disabled on CPU and CUDA, encoder self-attention
+/// materializes the full `[chunks, heads, 1500, 1500]` score tensor. On
+/// `large` checkpoints (20 heads), that single tensor is 180,000,000 bytes
+/// (~172 MiB) per chunk in f32 (85.8 MiB in f16). At 16 chunks (8 min of
+/// 30 s windows), it stays at 2,880,000,000 bytes (~2.68 GiB in f32,
+/// ~1.34 GiB in f16) and the first convolution output (`d_model = 1280`,
+/// 3,000 frames, f32) stays at ~234 MiB, instead of hundreds of gigabytes at
+/// the 2 GiB mel cap alone. Enforced by [`validate_feature_budget`] from
 /// sample counts alone, before any PCM decode or mel allocation.
-pub(crate) const MAX_ENCODER_CHUNKS: usize = 128;
+pub(crate) const MAX_ENCODER_CHUNKS: usize = 16;
 
 /// Cap on the flat mel buffer (`total_chunks * n_mels * nb_max_frames` f32
 /// elements), plus the per-chunk pad buffer and mel filterbank build in
 /// `Preprocessor::load`. On standard Whisper configs (80 or 128 mel bins by
-/// 3,000 frames), [`MAX_ENCODER_CHUNKS`] binds first (117 MiB or 187.5 MiB).
+/// 3,000 frames), [`MAX_ENCODER_CHUNKS`] binds first (~15 MiB or ~23 MiB).
 /// This byte cap still rejects oversized custom `preprocessor_config.json`
 /// shapes inside [`validate_feature_budget`] from sample counts alone, before
 /// any mel chunk is allocated.
@@ -658,11 +659,11 @@ mod tests {
         let preprocessor = tiny_preprocessor();
         let chunk_elems = 80 * 3_000;
 
-        // One hour of 16 kHz audio is 120 chunks, under the cap, and the
+        // Five minutes of 16 kHz audio is 10 chunks, under the cap, and the
         // projected element count must match the flat buffer exactly.
         assert_eq!(
-            validate_feature_budget(&preprocessor, [16_000 * 3600]).unwrap(),
-            120 * chunk_elems
+            validate_feature_budget(&preprocessor, [16_000 * 300]).unwrap(),
+            10 * chunk_elems
         );
 
         // The exact chunk cap passes and one chunk past fails from sample

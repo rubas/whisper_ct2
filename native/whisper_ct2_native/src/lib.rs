@@ -597,17 +597,16 @@ fn nif_transcribe_batch<'a>(
     samples_bins: Vec<Binary>,
     opts: TranscribeOpts,
 ) -> Term<'a> {
-    let bytes_per_audio: Vec<&[u8]> = samples_bins.iter().map(Binary::as_slice).collect();
     let result = run_with_panic_protection(|| {
         // Budget first: reject an oversized batch before `decode_pcm_f32`
         // copies every binary into a `Vec<f32>`.
         transcribe::validate_feature_budget(
             &model.preprocessor,
-            bytes_per_audio.iter().map(|bytes| bytes.len() / 4),
+            samples_bins.iter().map(|bin| bin.len() / 4),
         )?;
-        let decoded: Vec<Vec<f32>> = bytes_per_audio
+        let decoded: Vec<Vec<f32>> = samples_bins
             .iter()
-            .map(|b| decode_pcm_f32(b))
+            .map(|bin| decode_pcm_f32(bin.as_slice()))
             .collect::<Result<_, _>>()?;
         let request = build_request(&opts);
 
