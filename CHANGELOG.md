@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- A source build with CUDA 13 compiles again. CUDA 13 dropped the
+  architectures 5.3 to 7.0 of the default `CUDAARCHS`, so nvcc stopped with
+  `Unsupported gpu architecture`. `mix compile` now passes cargo only the
+  architectures that the installed nvcc supports.
+
 ### Changed
 
 - ct2rs 0.10.4 -> ct2rs-sys 0.11.5. ct2rs 0.11 moved the raw CTranslate2
