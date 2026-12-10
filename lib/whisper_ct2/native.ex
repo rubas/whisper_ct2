@@ -7,6 +7,8 @@ defmodule WhisperCt2.Native do
   at module load time); user-friendly wrappers live below them.
   """
 
+  alias WhisperCt2.Native.CudaArchs
+
   @cargo_features_env System.get_env("WHISPER_CT2_FEATURES", "")
   @cargo_features_raw Application.compile_env(:whisper_ct2, :cargo_features, @cargo_features_env)
   @cargo_features String.split(@cargo_features_raw, ~r/[,\s]+/, trim: true)
@@ -36,7 +38,8 @@ defmodule WhisperCt2.Native do
         mkl: fn -> System.get_env("WHISPER_CT2_VARIANT") == "mkl" end
       ]
     },
-    features: @cargo_features
+    features: @cargo_features,
+    env: CudaArchs.env(@cargo_features)
 
   @doc "CPU/CUDA device counts and the build's CUDA-support flag."
   @spec available_devices() :: {:ok, map()} | {:error, map()}

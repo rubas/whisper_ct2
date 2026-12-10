@@ -29,6 +29,8 @@ CXXFLAGS_x86_64_unknown_linux_gnu = "-march=x86-64"
 # builds for its default sm_52, where the half-precision kernels do not
 # compile. The list is the one that CMake's `Common` gave CTranslate2 4.8
 # with CUDA 12: native code for 5.3 to 8.6, and PTX for 8.6 and newer GPUs.
+# CUDA 13 dropped 5.3 to 7.0, so `mix compile` keeps only the entries that
+# the installed nvcc supports (`WhisperCt2.Native.CudaArchs`).
 # nvcc no longer gets the host flags of the C++ build, so the CUDA objects
 # need their own `-fPIC` to link into the NIF. `-Xfatbin=-compress-all`
 # compresses the kernels, as the `cuda-small-binary` feature did.
