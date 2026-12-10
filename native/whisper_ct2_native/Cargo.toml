@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 rustler = "0.38.0"
 # The NIF calls only the raw CTranslate2 bindings, which ct2rs 0.11 moved
 # into ct2rs-sys. The ct2rs crate adds only its high-level wrappers.
-ct2rs-sys = { version = "0.11.5", default-features = false, features = ["ruy", "cuda-small-binary"] }
+ct2rs-sys = { version = "0.12.0", default-features = false, features = ["ruy", "cuda-small-binary"] }
 mel_spec = "0.5"
 # `ndarray` must stay on the major/minor of mel_spec 0.5: `mel_spec::mel`
 # returns the `Array2` that we keep as the filterbank.
