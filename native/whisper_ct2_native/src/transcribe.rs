@@ -323,7 +323,7 @@ pub(crate) fn transcribe_many(
         }
     }
 
-    let words_per_chunk: Vec<Vec<Vec<crate::align::Word>>> = if request.word_timestamps {
+    let mut words_per_chunk: Vec<Vec<Vec<crate::align::Word>>> = if request.word_timestamps {
         // sys::Whisper::align takes one start_sequence for the whole batch,
         // so every audio in the batch must share the same SOT block we
         // used at generate time. For multilingual auto-detect this means
@@ -398,11 +398,11 @@ pub(crate) fn transcribe_many(
                 // every chunk, in the order of `chunk_state`.
                 let words = if request.word_timestamps {
                     Some(
-                        words_per_chunk[global_idx][sub_idx]
-                            .iter()
+                        std::mem::take(&mut words_per_chunk[global_idx][sub_idx])
+                            .into_iter()
                             .map(|w| {
                                 Ok(WordResult {
-                                    text: w.text.clone(),
+                                    text: w.text,
                                     start: w.start,
                                     end: w.end,
                                     probability: finite("word probability", w.probability)?,

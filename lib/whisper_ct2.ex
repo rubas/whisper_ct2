@@ -238,21 +238,11 @@ defmodule WhisperCt2 do
   def transcribe(model, audio, opts \\ [])
 
   def transcribe(%Model{} = model, audio, opts) when is_list(opts) do
-    with :ok <- validate_options(opts, transcribe_validators()),
-         {:ok, samples} <- resolve_audio(audio) do
-      do_transcribe(model, samples, opts)
-    end
+    with {:ok, [transcription]} <- transcribe_batch(model, [audio], opts), do: {:ok, transcription}
   end
 
   def transcribe(_model, _audio, _opts) do
     {:error, Error.new(:invalid_request, "expected a %WhisperCt2.Model{} and a keyword list")}
-  end
-
-  defp do_transcribe(%Model{ref: ref}, samples, opts) do
-    case Native.transcribe_batch(ref, [samples], build_transcribe_opts(opts)) do
-      {:ok, [payload]} -> {:ok, build_transcription(payload)}
-      {:error, payload} -> {:error, Error.from_native(payload)}
-    end
   end
 
   @doc """
