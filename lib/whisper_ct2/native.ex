@@ -54,17 +54,6 @@ defmodule WhisperCt2.Native do
   def model_info(model), do: nif_model_info(model)
 
   @doc """
-  Runs Whisper on a buffer of PCM samples.
-
-  `samples_bin` is a binary of little-endian `f32` samples (mono, 16 kHz).
-  Audio longer than the 30 s Whisper window is chunked and batched
-  internally; the encoder runs once across all chunks. Returns a structured
-  transcription map (`%{language, duration_s, segments: [...]}`).
-  """
-  @spec transcribe(reference(), binary(), map()) :: {:ok, map()} | {:error, map()}
-  def transcribe(model, samples_bin, opts), do: nif_transcribe(model, samples_bin, opts)
-
-  @doc """
   Runs Whisper on a list of PCM sample buffers in one batched `generate`
   call. Returns a list of structured transcription maps in input order.
   """
@@ -75,6 +64,5 @@ defmodule WhisperCt2.Native do
   defp nif_available_devices, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_load_model(_path, _opts), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_model_info(_model), do: :erlang.nif_error(:nif_not_loaded)
-  defp nif_transcribe(_model, _samples_bin, _opts), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_transcribe_batch(_model, _samples_bins, _opts), do: :erlang.nif_error(:nif_not_loaded)
 end

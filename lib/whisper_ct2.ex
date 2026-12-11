@@ -249,8 +249,8 @@ defmodule WhisperCt2 do
   end
 
   defp do_transcribe(%Model{ref: ref}, samples, opts) do
-    case Native.transcribe(ref, samples, build_transcribe_opts(opts)) do
-      {:ok, payload} -> {:ok, build_transcription(payload)}
+    case Native.transcribe_batch(ref, [samples], build_transcribe_opts(opts)) do
+      {:ok, [payload]} -> {:ok, build_transcription(payload)}
       {:error, payload} -> {:error, Error.from_native(payload)}
     end
   end

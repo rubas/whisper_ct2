@@ -1,7 +1,6 @@
 defmodule WhisperCt2.NifContractTest do
   @moduledoc """
-  Pins the map shape `nif_transcribe` / `nif_transcribe_batch` are expected
-  to produce.
+  Pins the map shape `nif_transcribe_batch` is expected to produce.
 
   The Rust NIF derives `NifMap` on `NifTranscription`, `NifSegment`, and
   `NifWord`, which encode as atom-keyed Elixir maps. The Elixir wrapper

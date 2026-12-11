@@ -550,42 +550,6 @@ fn build_request(opts: &TranscribeOpts) -> TranscribeRequest {
     }
 }
 
-/// Transcribes a single PCM buffer. The buffer may be longer than the 30 s
-/// Whisper window; chunks are batched internally.
-#[rustler::nif(schedule = "DirtyCpu")]
-#[allow(clippy::needless_pass_by_value)] // Rustler decodes nif args by value.
-fn nif_transcribe<'a>(
-    env: Env<'a>,
-    model: ResourceArc<WhisperResource>,
-    samples_bin: Binary,
-    opts: TranscribeOpts,
-) -> Term<'a> {
-    let bytes = samples_bin.as_slice();
-    let result = run_with_panic_protection(|| {
-        // Budget first: reject an oversized input before `decode_pcm_f32`
-        // copies it out of the BEAM binary.
-        transcribe::validate_feature_budget(&model.preprocessor, [bytes.len() / 4])?;
-        let samples = decode_pcm_f32(bytes)?;
-        let request = build_request(&opts);
-
-        // `parking_lot::Mutex` cannot be poisoned, so a panic under the
-        // lock does not brick the loaded model for the rest of its life.
-        let whisper = model.whisper.lock();
-
-        let transcription = transcribe::transcribe_one(
-            &whisper,
-            &model.tokenizer,
-            &model.preprocessor,
-            &model.specials,
-            &samples,
-            &request,
-        )?;
-        Ok(NifTranscription::from(transcription))
-    });
-
-    encode_result(env, result)
-}
-
 /// Transcribes a list of PCM buffers in one batched `generate` call. The
 /// caller passes a `Vec<Binary>`; each buffer is decoded, chunked, and
 /// stacked so the encoder runs once across every chunk in the batch.

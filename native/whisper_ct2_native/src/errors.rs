@@ -33,7 +33,7 @@ impl fmt::Display for Categorized {
 impl std::error::Error for Categorized {}
 
 /// User input was rejected at a NIF-internal boundary (bad language code,
-/// no mel chunks produced, mixed-language batch with `word_timestamps`,
+/// mixed-language batch with `word_timestamps`,
 /// over-large input buffer, PCM amplitude overflowing the mel power).
 /// Surfaces as `:invalid_request` in Elixir.
 pub(crate) fn invalid_request(message: impl Into<String>) -> anyhow::Error {
