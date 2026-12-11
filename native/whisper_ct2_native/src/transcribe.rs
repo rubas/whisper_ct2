@@ -134,29 +134,6 @@ struct ChunkState {
     num_frames: usize,
 }
 
-/// Transcribes a single audio.
-pub(crate) fn transcribe_one(
-    whisper: &Whisper,
-    tokenizer: &Tokenizer,
-    preprocessor: &Preprocessor,
-    specials: &SpecialTokens,
-    samples: &[f32],
-    request: &TranscribeRequest,
-) -> Result<TranscriptionResult> {
-    let results = transcribe_many(
-        whisper,
-        tokenizer,
-        preprocessor,
-        specials,
-        &[samples],
-        request,
-    )?;
-    results
-        .into_iter()
-        .next()
-        .ok_or_else(|| runtime_error("transcribe_many returned no results"))
-}
-
 /// Transcribes multiple audios in a single batched `generate` call.
 /// Language detection (when not pinned) reads the first chunk of each audio
 /// from the same encoder output.
@@ -201,14 +178,8 @@ pub(crate) fn transcribe_many(
         let chunks = preprocessor
             .build_chunks(samples)
             .context("building mel chunks")?;
-        if chunks.is_empty() {
-            return Err(invalid_request("audio produced no mel chunks"));
-        }
         for chunk in &chunks {
-            let slice = chunk
-                .as_slice()
-                .ok_or_else(|| runtime_error("mel chunk not contiguous"))?;
-            flat.extend_from_slice(slice);
+            flat.extend(chunk.iter().copied());
         }
         chunk_counts.push(chunks.len());
         per_audio_duration.push(samples.len() as f32 / preprocessor.sampling_rate as f32);
@@ -352,7 +323,7 @@ pub(crate) fn transcribe_many(
         }
     }
 
-    let words_per_chunk: Vec<Vec<Vec<crate::align::Word>>> = if request.word_timestamps {
+    let mut words_per_chunk: Vec<Vec<Vec<crate::align::Word>>> = if request.word_timestamps {
         // sys::Whisper::align takes one start_sequence for the whole batch,
         // so every audio in the batch must share the same SOT block we
         // used at generate time. For multilingual auto-detect this means
@@ -423,26 +394,15 @@ pub(crate) fn transcribe_many(
                     format!("decoder score {score} with length_penalty {length_penalty}")
                 })?;
                 let no_speech_prob = finite("no_speech_prob", result.no_speech_prob)?;
+                // `align_batch` returns one word list per sub-segment of
+                // every chunk, in the order of `chunk_state`.
                 let words = if request.word_timestamps {
-                    let aligned_chunk = words_per_chunk.get(global_idx).ok_or_else(|| {
-                        anyhow!(
-                            "word_timestamps: alignment result missing for chunk {global_idx} \
-                             (expected {total_chunks} chunks, got {})",
-                            words_per_chunk.len()
-                        )
-                    })?;
-                    let ws = aligned_chunk.get(sub_idx).ok_or_else(|| {
-                        anyhow!(
-                            "word_timestamps: alignment result missing for sub-segment \
-                             {sub_idx} of chunk {global_idx} ({} sub-segments aligned)",
-                            aligned_chunk.len()
-                        )
-                    })?;
                     Some(
-                        ws.iter()
+                        std::mem::take(&mut words_per_chunk[global_idx][sub_idx])
+                            .into_iter()
                             .map(|w| {
                                 Ok(WordResult {
-                                    text: w.text.clone(),
+                                    text: w.text,
                                     start: w.start,
                                     end: w.end,
                                     probability: finite("word probability", w.probability)?,
