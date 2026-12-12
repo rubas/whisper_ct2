@@ -147,7 +147,6 @@ defmodule WhisperCt2 do
   defp do_load_model(path, opts) do
     with {:ok, ref} <- native_call(Native.load_model(path, build_load_opts(opts))),
          {:ok, info} <- native_call(Native.model_info(ref)),
-         {:ok, device} <- decode_device(info.device),
          {:ok, compute_type} <- decode_compute_type(info.compute_type) do
       {:ok,
        %Model{
@@ -156,7 +155,7 @@ defmodule WhisperCt2 do
          sampling_rate: info.sampling_rate,
          n_samples: info.n_samples,
          multilingual: info.multilingual,
-         device: device,
+         device: Map.fetch!(@device_atoms, info.device),
          compute_type: compute_type
        }}
     end
@@ -164,16 +163,6 @@ defmodule WhisperCt2 do
 
   @device_atoms Map.new(@devices, fn a -> {Atom.to_string(a), a} end)
   @compute_type_atoms Map.new(@compute_types, fn a -> {Atom.to_string(a), a} end)
-
-  defp decode_device(label) when is_binary(label) do
-    case Map.fetch(@device_atoms, label) do
-      {:ok, atom} ->
-        {:ok, atom}
-
-      :error ->
-        {:error, Error.new(:runtime_error, "NIF reported unknown device", %{device: label})}
-    end
-  end
 
   defp decode_compute_type(label) when is_binary(label) do
     case Map.fetch(@compute_type_atoms, label) do

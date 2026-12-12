@@ -136,21 +136,20 @@ struct ChunkState {
 
 /// Transcribes multiple audios in a single batched `generate` call.
 /// Language detection (when not pinned) reads the first chunk of each audio
-/// from the same encoder output.
+/// from the same encoder output. `feature_elements` is what
+/// [`validate_feature_budget`] returned for these audios.
 pub(crate) fn transcribe_many(
     whisper: &Whisper,
     tokenizer: &Tokenizer,
     preprocessor: &Preprocessor,
     specials: &SpecialTokens,
     audios: &[&[f32]],
+    feature_elements: usize,
     request: &TranscribeRequest,
 ) -> Result<Vec<TranscriptionResult>> {
     if audios.is_empty() {
         return Ok(Vec::new());
     }
-
-    let projected_elements =
-        validate_feature_budget(preprocessor, audios.iter().map(|samples| samples.len()))?;
 
     // A pinned language fails fast, before the mel and encoder work.
     // `None` means detect it from the encoder output.
@@ -173,7 +172,7 @@ pub(crate) fn transcribe_many(
     // Finiteness needs no re-check here: the NIF boundary rejects
     // non-finite PCM and `build_chunks` rejects mel power overflow, so
     // every value in these chunks is already known finite.
-    let mut flat: Vec<f32> = Vec::with_capacity(projected_elements);
+    let mut flat: Vec<f32> = Vec::with_capacity(feature_elements);
     for samples in audios {
         let chunks = preprocessor
             .build_chunks(samples)
