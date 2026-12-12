@@ -144,6 +144,9 @@ defmodule WhisperCt2 do
     {:error, Error.new(:invalid_request, "path must be a string and opts a keyword list")}
   end
 
+  @device_atoms Map.new(@devices, fn a -> {Atom.to_string(a), a} end)
+  @compute_type_atoms Map.new(@compute_types, fn a -> {Atom.to_string(a), a} end)
+
   defp do_load_model(path, opts) do
     with {:ok, ref} <- native_call(Native.load_model(path, build_load_opts(opts))),
          {:ok, info} <- native_call(Native.model_info(ref)),
@@ -160,9 +163,6 @@ defmodule WhisperCt2 do
        }}
     end
   end
-
-  @device_atoms Map.new(@devices, fn a -> {Atom.to_string(a), a} end)
-  @compute_type_atoms Map.new(@compute_types, fn a -> {Atom.to_string(a), a} end)
 
   defp decode_compute_type(label) when is_binary(label) do
     case Map.fetch(@compute_type_atoms, label) do
