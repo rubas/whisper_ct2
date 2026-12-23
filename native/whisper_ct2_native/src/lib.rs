@@ -570,15 +570,15 @@ fn nif_transcribe_batch<'a>(
             &model.preprocessor,
             samples_bins.iter().map(|bin| bin.len() / 4),
         )?;
+        let request = build_request(&opts);
+
+        // Lock before the decode, so waiting callers hold no copy of their PCM.
+        let whisper = model.whisper.lock();
         let decoded: Vec<Vec<f32>> = samples_bins
             .iter()
             .map(|bin| decode_pcm_f32(bin.as_slice()))
             .collect::<Result<_, _>>()?;
-        let request = build_request(&opts);
-
         let audios: Vec<&[f32]> = decoded.iter().map(Vec::as_slice).collect();
-
-        let whisper = model.whisper.lock();
 
         let transcriptions = transcribe::transcribe_many(
             &whisper,

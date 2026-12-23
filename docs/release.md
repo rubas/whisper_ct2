@@ -27,8 +27,8 @@ x86_64 Linux, and `WHISPER_CT2_BUILD=1` forces a source build instead.
    build fails when its NIF needs a symbol that no library defines, because
    the BEAM could not load it. It pushes the tag only after every artefact
    builds, so a failed build loses nothing: the next push to `main` releases
-   the version. When the run fails after the tag push, dispatch the workflow
-   with that tag. Do not push the tag by hand: the workflow then treats the
+   the version. When the run fails after the tag push, delete the assets that
+   it uploaded and dispatch the workflow with that tag. Do not push the tag by hand: the workflow then treats the
    version as released and builds nothing.
 3. Once the assets are up, regenerate the checksum file locally:
 
@@ -57,8 +57,9 @@ To rebuild and re-release an existing tag without a version bump, dispatch the
 workflow manually and pass the tag as the `tag` input. The build checks out
 that tag, whatever ref you select under "Use workflow from". The run fails
 when the tag does not exist or when its `@version` differs from the tag. The
-rebuilt tarballs replace the assets of the release, and their bytes differ, so
-regenerate the checksum file afterwards. Rebuild only the tag of the
+run keeps the assets that the release already has, so delete them all first.
+The bytes of rebuilt tarballs differ, so regenerate the checksum file
+afterwards. Rebuild only the tag of the
 `@version` on `main`, because the checksum task and the publish job take the
 version from `main`. Do not rebuild a tag that is already on Hex: its package
 carries the old checksums.

@@ -126,8 +126,9 @@ struct ChunkState {
 /// several windows. Language detection (when not pinned) reads the first chunk
 /// of each audio from the encoder output of its window.
 ///
-/// `caller_alive` runs before each window. A long call holds the model and a
-/// dirty scheduler thread, so it stops when nobody waits for the result.
+/// `caller_alive` runs before the features of each audio and before each
+/// window. A long call holds the model and a dirty scheduler thread, so it
+/// stops when nobody waits for the result.
 pub(crate) fn transcribe_many(
     whisper: &Whisper,
     tokenizer: &Tokenizer,
@@ -165,11 +166,22 @@ pub(crate) fn transcribe_many(
     let chunk_offsets = compute_chunk_offsets(&chunk_counts);
     let total_chunks: usize = chunk_counts.iter().sum();
 
+    let ensure_caller = || {
+        if caller_alive() {
+            Ok(())
+        } else {
+            Err(runtime_error(
+                "calling process exited before the transcription completed",
+            ))
+        }
+    };
+
     // Finiteness needs no re-check here: the NIF boundary rejects
     // non-finite PCM and `build_chunks` rejects mel power overflow, so
     // every value in these chunks is already known finite.
     let mut flat: Vec<f32> = Vec::with_capacity(total_chunks * n_mels * chunk_length);
     for samples in audios {
+        ensure_caller()?;
         let chunks = preprocessor
             .build_chunks(samples)
             .context("building mel chunks")?;
@@ -222,11 +234,7 @@ pub(crate) fn transcribe_many(
         .chunks(ENCODER_WINDOW_CHUNKS)
         .zip(flat.chunks_mut(window_elements))
     {
-        if !caller_alive() {
-            return Err(runtime_error(
-                "calling process exited before the transcription completed",
-            ));
-        }
+        ensure_caller()?;
 
         let features = StorageView::new(
             &[window.len(), n_mels, chunk_length],
