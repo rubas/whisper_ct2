@@ -20,8 +20,6 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
-use mel_spec::mel::mel;
-use ndarray::Array2;
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use serde::Deserialize;
@@ -41,7 +39,8 @@ pub(crate) struct Preprocessor {
     pub(crate) n_samples: usize,
     pub(crate) nb_max_frames: usize,
     pub(crate) sampling_rate: usize,
-    pub(crate) mel_filters: Array2<f64>,
+    /// One row per mel bin, one weight per FFT bin.
+    pub(crate) mel_filters: Vec<Vec<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -92,11 +91,9 @@ impl Preprocessor {
 
         // The pad buffer of each chunk and the filterbank are allocated
         // before any request budget applies, and a failed allocation aborts
-        // the VM instead of unwinding. The filterbank bound counts the peak
-        // of `mel_spec::mel` 0.5.0: the `(feature_size + 2) x n_freq` ramps,
-        // the `feature_size x n_freq` weights, and four `n_freq` vectors.
-        // Per `n_fft` point that is more than the window, FFT frame, and bin
-        // power of `build_chunks` take, so it bounds those too.
+        // the VM instead of unwinding. A mel bin takes 4 bytes per `n_fft`
+        // point, so with the 80 or 128 bins of a model the filterbank bound
+        // also covers the window, FFT frame, and bin power of `build_chunks`.
         for (buffer, bytes) in [
             (
                 "n_samples + 2 * (n_fft / 2) f32 padded chunk",
@@ -105,11 +102,9 @@ impl Preprocessor {
                     .and_then(|n| n.checked_mul(size_of::<f32>())),
             ),
             (
-                "(2 * feature_size + 6) x (n_fft / 2 + 1) f64 mel filterbank build",
+                "feature_size x (n_fft / 2 + 1) f64 mel filterbank",
                 aux.feature_size
-                    .checked_mul(2)
-                    .and_then(|n| n.checked_add(6))
-                    .and_then(|n| n.checked_mul(aux.n_fft / 2 + 1))
+                    .checked_mul(aux.n_fft / 2 + 1)
                     .and_then(|n| n.checked_mul(size_of::<f64>())),
             ),
         ] {
@@ -133,8 +128,6 @@ impl Preprocessor {
                     path.display()
                 ));
             }
-            // `from_shape_vec` checks only the total length, so rows whose
-            // lengths balance out would be re-cut at the wrong boundaries.
             if let Some((i, row)) = rows.iter().enumerate().find(|(_, row)| row.len() != n_cols) {
                 return Err(anyhow!(
                     "mel_filters row {i} has {} columns, expected n_fft / 2 + 1 = {n_cols} in {}",
@@ -142,17 +135,9 @@ impl Preprocessor {
                     path.display()
                 ));
             }
-            Array2::from_shape_vec((n_rows, n_cols), rows.into_iter().flatten().collect())?
+            rows
         } else {
-            mel(
-                aux.sampling_rate as f64,
-                aux.n_fft,
-                aux.feature_size,
-                None,
-                None,
-                false,
-                true,
-            )
+            filterbank(aux.sampling_rate, aux.n_fft, aux.feature_size)
         };
 
         Ok(Self {
@@ -167,7 +152,7 @@ impl Preprocessor {
     }
 
     /// Splits `samples` into 30 s windows and produces one
-    /// `[feature_size, nb_max_frames]` log-mel array per window.
+    /// row-major `[feature_size, nb_max_frames]` log-mel buffer per window.
     ///
     /// Numerically matches `faster_whisper.FeatureExtractor` (librosa STFT
     /// with `center=True` and reflect padding) so the golden fixtures in
@@ -186,7 +171,7 @@ impl Preprocessor {
     /// reflected instead of real neighbouring samples, while the
     /// reference runs one continuous STFT and slices. The golden tests
     /// trim those edge frames.
-    pub(crate) fn build_chunks(&self, samples: &[f32]) -> Result<Vec<Array2<f32>>> {
+    pub(crate) fn build_chunks(&self, samples: &[f32]) -> Result<Vec<Vec<f32>>> {
         if samples.is_empty() {
             return Err(anyhow!("samples buffer is empty"));
         }
@@ -203,8 +188,7 @@ impl Preprocessor {
         // terms are exact zeros, so the sums stay bit-identical.
         let bands: Vec<(usize, usize)> = self
             .mel_filters
-            .rows()
-            .into_iter()
+            .iter()
             .map(|row| {
                 let start = row.iter().position(|&w| w != 0.0).unwrap_or(0);
                 let end = row.iter().rposition(|&w| w != 0.0).map_or(0, |k| k + 1);
@@ -217,7 +201,7 @@ impl Preprocessor {
         for chunk in samples.chunks(self.n_samples) {
             let padded = reflect_pad_chunk(chunk, self.n_samples, pad);
 
-            let mut mel_chunk = Array2::<f32>::zeros((self.feature_size, self.nb_max_frames));
+            let mut mel_chunk = vec![0.0_f32; self.feature_size * self.nb_max_frames];
             for f in 0..self.nb_max_frames {
                 let start = f * self.hop_length;
                 let end = start + self.n_fft;
@@ -238,11 +222,12 @@ impl Preprocessor {
                         + f64::from(bin.im) * f64::from(bin.im);
                 }
                 for (m, &(start, end)) in bands.iter().enumerate() {
+                    let weights = &self.mel_filters[m][start..end];
                     let mut sum = 0.0_f64;
-                    for k in start..end {
-                        sum += self.mel_filters[(m, k)] * power[k];
+                    for (w, p) in weights.iter().zip(&power[start..end]) {
+                        sum += w * p;
                     }
-                    mel_chunk[(m, f)] = sum as f32;
+                    mel_chunk[m * self.nb_max_frames + f] = sum as f32;
                 }
             }
 
@@ -283,6 +268,52 @@ impl Preprocessor {
     }
 }
 
+/// Triangular mel filters on the Slaney scale, each normalised to constant
+/// area. Same values as `librosa.filters.mel`, which computed the
+/// `mel_filters` that some `preprocessor_config.json` files carry.
+fn filterbank(sampling_rate: usize, n_fft: usize, n_mels: usize) -> Vec<Vec<f64>> {
+    // The scale is linear up to 1 kHz and logarithmic above.
+    const HZ_PER_MEL: f64 = 200.0 / 3.0;
+    const LOG_START_HZ: f64 = 1000.0;
+    const LOG_START_MEL: f64 = LOG_START_HZ / HZ_PER_MEL;
+    let log_step = 6.4_f64.ln() / 27.0;
+
+    let nyquist = sampling_rate as f64 / 2.0;
+    let max_mel = if nyquist < LOG_START_HZ {
+        nyquist / HZ_PER_MEL
+    } else {
+        LOG_START_MEL + (nyquist / LOG_START_HZ).ln() / log_step
+    };
+    let mel_step = max_mel / (n_mels + 1) as f64;
+    // Filter `m` rises from edge `m`, peaks at `m + 1`, and ends at `m + 2`.
+    let edges: Vec<f64> = (0..n_mels + 2)
+        .map(|i| {
+            let mel = mel_step * i as f64;
+            if mel < LOG_START_MEL {
+                HZ_PER_MEL * mel
+            } else {
+                LOG_START_HZ * (log_step * (mel - LOG_START_MEL)).exp()
+            }
+        })
+        .collect();
+
+    let bin_hz = sampling_rate as f64 / n_fft as f64;
+    edges
+        .windows(3)
+        .map(|edge| {
+            let norm = 2.0 / (edge[2] - edge[0]);
+            (0..=n_fft / 2)
+                .map(|k| {
+                    let hz = bin_hz * k as f64;
+                    let rise = (hz - edge[0]) / (edge[1] - edge[0]);
+                    let fall = (edge[2] - hz) / (edge[2] - edge[1]);
+                    rise.min(fall).clamp(0.0, 1.0) * norm
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Pads one chunk for the centred STFT: `n_fft/2` reflected samples on
 /// each side of a chunk zero-extended to `n_samples`, so every output
 /// gets the full `nb_max_frames` — faster-whisper zero-pads the tail the
@@ -316,7 +347,7 @@ fn hann_window(n: usize) -> Vec<f32> {
 /// in place. Returns the chunk's max log value; `build_chunks` folds the
 /// maxes of every chunk into the whole-audio max that [`scale_log_mel`]
 /// floors against.
-fn log_mel(mel: &mut Array2<f32>) -> f32 {
+fn log_mel(mel: &mut [f32]) -> f32 {
     let mut max_log = f32::NEG_INFINITY;
     for v in mel.iter_mut() {
         let log = v.max(1e-10).log10();
@@ -331,7 +362,7 @@ fn log_mel(mel: &mut Array2<f32>) -> f32 {
 /// Second half: `(max(x, max_log - 8) + 4) / 4`, with `max_log` the max
 /// over the whole audio (faster-whisper / OpenAI Whisper compute
 /// `log_spec.max()` globally, not per 30 s window).
-fn scale_log_mel(mel: &mut Array2<f32>, max_log: f32) {
+fn scale_log_mel(mel: &mut [f32], max_log: f32) {
     let floor = max_log - 8.0;
     for v in mel.iter_mut() {
         *v = (v.max(floor) + 4.0) / 4.0;
@@ -394,7 +425,7 @@ mod tests {
             n_samples: 480_000,
             nb_max_frames: 3_000,
             sampling_rate: 16_000,
-            mel_filters: Array2::<f64>::zeros((80, 201)),
+            mel_filters: vec![vec![0.0; 201]; 80],
         };
         // 2 * 160 / 16_000 = 0.02 s. Hard-coded here to catch a
         // regression in either the formula or the assumed defaults.
@@ -407,15 +438,13 @@ mod tests {
     /// reflected instead of neighbouring samples — the known deviation
     /// documented on `build_chunks`).
     fn assert_chunk_matches_reference(
-        mel: &Array2<f32>,
+        mel: &[f32],
         reference: &[f32],
         feature_size: usize,
         n_frames: usize,
     ) {
-        assert_eq!(mel.shape(), &[feature_size, n_frames]);
+        assert_eq!(mel.len(), feature_size * n_frames);
         assert_eq!(reference.len(), mel.len());
-
-        let mel_slice = mel.as_slice().expect("contiguous mel chunk");
 
         // Mel layout is `[feature_size, n_frames]` row-major, so the
         // stride along the frame axis is 1. `mel[bin * n_frames + f]`
@@ -433,7 +462,7 @@ mod tests {
         for f in trim..(n_frames - trim) {
             for bin in 0..feature_size {
                 let idx = bin * n_frames + f;
-                let d = f64::from(mel_slice[idx] - reference[idx]).abs();
+                let d = f64::from(mel[idx] - reference[idx]).abs();
                 if d > overall_max {
                     overall_max = d;
                 }
@@ -457,6 +486,19 @@ mod tests {
             "mel RMS delta {overall_rms:.6} exceeds 0.005 — \
              likely a systemic preprocessor parity issue"
         );
+    }
+
+    #[test]
+    fn filterbank_matches_the_filters_of_the_golden_config() {
+        let golden = Preprocessor::load(fixture_dir("mel_golden")).expect("load config");
+        let own = filterbank(golden.sampling_rate, golden.n_fft, golden.feature_size);
+        assert_eq!(own.len(), golden.mel_filters.len());
+        for (own_row, golden_row) in own.iter().zip(&golden.mel_filters) {
+            assert_eq!(own_row.len(), golden_row.len());
+            for (a, b) in own_row.iter().zip(golden_row) {
+                assert!((a - b).abs() < 1e-8, "got {a}, expected {b}");
+            }
+        }
     }
 
     #[test]
@@ -515,7 +557,7 @@ mod tests {
             n_samples: 64,
             nb_max_frames: 16,
             sampling_rate: 16,
-            mel_filters: Array2::<f64>::ones((2, 5)),
+            mel_filters: vec![vec![1.0; 5]; 2],
         }
     }
 
@@ -539,7 +581,7 @@ mod tests {
         // loud max - 2. Per-chunk normalisation (the old behaviour)
         // floors silence against its own max instead, pinning it at
         // (-10 + 4) / 4 = -1.5 regardless of the rest of the audio.
-        let first = chunks[1][(0, 0)];
+        let first = chunks[1][0];
         assert!(
             chunks[1].iter().all(|v| (v - first).abs() < 1e-6),
             "silent chunk must be uniformly floored, got non-uniform values"
@@ -555,12 +597,12 @@ mod tests {
         // An all-zero row has an empty band: its mel power is 0.0, which
         // scales to the whole-audio floor, loud max - 2.0.
         let mut preprocessor = tiny_preprocessor();
-        preprocessor.mel_filters.row_mut(1).fill(0.0);
+        preprocessor.mel_filters[1].fill(0.0);
         let samples: Vec<f32> = (0..64).map(|i| 0.5 * (i as f32 * 0.7).sin()).collect();
 
         let chunks = preprocessor.build_chunks(&samples).expect("build_chunks");
         let loud_max = chunks[0].iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        for v in chunks[0].row(1) {
+        for v in &chunks[0][preprocessor.nb_max_frames..] {
             assert!(
                 (v - (loud_max - 2.0)).abs() < 1e-6,
                 "got {v}, max {loud_max}"
@@ -575,11 +617,11 @@ mod tests {
         // band. A band that drops an edge weight changes these sums.
         let mut preprocessor = tiny_preprocessor();
         preprocessor.feature_size = 4;
-        preprocessor.mel_filters = ndarray::array![
-            [1.0, 0.0, 0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 0.0, 1.0],
-            [0.5, 0.0, 0.0, 0.0, 0.25],
-            [0.0, 0.3, 0.7, 0.0, 0.0],
+        preprocessor.mel_filters = vec![
+            vec![1.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 0.0, 0.0, 0.0, 1.0],
+            vec![0.5, 0.0, 0.0, 0.0, 0.25],
+            vec![0.0, 0.3, 0.7, 0.0, 0.0],
         ];
         let samples: Vec<f32> = (0..64)
             .map(|i| 0.3 + 0.2 * (-1.0_f32).powi(i) + 0.4 * (i as f32 * 0.7).sin())
@@ -588,21 +630,21 @@ mod tests {
         let window = hann_window(preprocessor.n_fft);
         let fft = preprocessor.fft();
         let padded = reflect_pad_chunk(&samples, preprocessor.n_samples, preprocessor.n_fft / 2);
-        let mut dense = Array2::<f32>::zeros((4, preprocessor.nb_max_frames));
+        let mut dense = vec![0.0_f32; 4 * preprocessor.nb_max_frames];
         for f in 0..preprocessor.nb_max_frames {
             let start = f * preprocessor.hop_length;
             let mut frame: Vec<Complex32> = (0..preprocessor.n_fft)
                 .map(|i| Complex32::new(padded[start + i] * window[i], 0.0))
                 .collect();
             fft.process(&mut frame);
-            for (m, row) in preprocessor.mel_filters.rows().into_iter().enumerate() {
+            for (m, row) in preprocessor.mel_filters.iter().enumerate() {
                 let mut sum = 0.0_f64;
                 for (w, bin) in row.iter().zip(&frame) {
                     sum += w
                         * (f64::from(bin.re) * f64::from(bin.re)
                             + f64::from(bin.im) * f64::from(bin.im));
                 }
-                dense[(m, f)] = sum as f32;
+                dense[m * preprocessor.nb_max_frames + f] = sum as f32;
             }
         }
         let max_log = log_mel(&mut dense);
@@ -719,9 +761,8 @@ mod tests {
                 serde_json::json!({"feature_size": 100_000_000}),
                 "mel filterbank",
             ),
-            // The 2 x 5e7 f64 filterbank alone is 800 MB, but `mel_spec::mel`
-            // peaks at 10 x 5e7 f64, 4 GB, while it builds it.
-            (serde_json::json!({"n_fft": 100_000_000}), "mel filterbank"),
+            // 2 x 2e8 f64: 3.2 GB.
+            (serde_json::json!({"n_fft": 400_000_000}), "mel filterbank"),
         ] {
             let dir = tempfile::tempdir().expect("tempdir");
             let mut config = base_config();
@@ -802,7 +843,7 @@ mod tests {
         write_config(dir.path(), &config.to_string());
 
         let preprocessor = Preprocessor::load(dir.path()).expect("consistent config loads");
-        assert_eq!(preprocessor.mel_filters.shape(), &[2, 5]);
+        assert_eq!(preprocessor.mel_filters, vec![vec![0.1; 5]; 2]);
         assert_eq!(preprocessor.n_samples, 64);
     }
 }

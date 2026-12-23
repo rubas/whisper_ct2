@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- A source build compiles 36 fewer crates.
+
 ## 0.8.2 - 2026-12-23
 
 ### Fixed

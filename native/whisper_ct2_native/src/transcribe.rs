@@ -589,7 +589,6 @@ fn chunk_content_duration_s(
 mod tests {
     use super::*;
     use crate::errors::kind_from_chain;
-    use ndarray::Array2;
 
     fn tiny_preprocessor() -> Preprocessor {
         Preprocessor {
@@ -599,7 +598,7 @@ mod tests {
             n_samples: 480_000,
             nb_max_frames: 3_000,
             sampling_rate: 16_000,
-            mel_filters: Array2::<f64>::zeros((80, 201)),
+            mel_filters: vec![vec![0.0; 201]; 80],
         }
     }
 
