@@ -11,6 +11,8 @@
 
 ### Changed
 
+- The NIF uses rustler 0.39, which catches a panic in a resource
+  callback, so it can no longer crash the BEAM.
 - `transcribe/3` and `transcribe_batch/3` now cap each call at 16 Whisper
   chunks in total, which is 8 minutes of 30 s windows, and return
   `:invalid_request` above that before decoding PCM or allocating mel buffers.

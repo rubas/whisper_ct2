@@ -9,7 +9,7 @@ name = "whisper_ct2_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-rustler = "0.38.0"
+rustler = "0.39.0"
 # The NIF calls only the raw CTranslate2 bindings, which ct2rs 0.11 moved
 # into ct2rs-sys. The ct2rs crate adds only its high-level wrappers.
 ct2rs-sys = { version = "0.12.0", default-features = false, features = ["ruy", "cuda-small-binary"] }
