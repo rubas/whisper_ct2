@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The precompiled Linux NIFs load on Debian 12 and Ubuntu 22.04, because they
+  need glibc 2.35 instead of 2.38.
+- The Linux archives bring `libgomp`, which the slim Debian images don't have.
+  Without it, the NIF did not load there.
+
 ## 0.8.1 - 2026-12-23
 
 ### Changed

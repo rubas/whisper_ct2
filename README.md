@@ -19,7 +19,8 @@ end
 ```
 
 The install downloads the precompiled NIF for your target triple from the
-GitHub release of this version. You need no Rust toolchain and no CMake.
+GitHub release of this version. You need no Rust toolchain and no CMake. The
+Linux NIFs need glibc 2.35 or newer, such as in Debian 12 or Ubuntu 22.04.
 
 To build from source instead, set `WHISPER_CT2_BUILD=1`, or set
 `config :rustler_precompiled, :force_build, whisper_ct2: true` in your
