@@ -110,6 +110,8 @@ jobs:
     if: needs.detect.outputs.should_release == 'true'
     name: ${{ matrix.id }}
     runs-on: ${{ matrix.runner }}
+    # Empty for macOS, which runs without a container.
+    container: ${{ matrix.container }}
     permissions:
       contents: read # checkout the resolved release commit
     concurrency:
@@ -119,11 +121,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Linux builds in Ubuntu 22.04, so the NIF runs on every glibc from
+          # 2.35 on.
+
           # x86_64 Linux: default oneDNN backend, CUDA loaded lazily
           - id: x86_64-unknown-linux-gnu
             suffix: ""
             target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
+            container: &ubuntu-2204 ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
             lib_ext: so
             features: dnnl cuda-dynamic
             install_cuda: true
@@ -133,6 +139,7 @@ jobs:
             suffix: "--mkl"
             target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
+            container: *ubuntu-2204
             lib_ext: so
             features: mkl cuda-dynamic
             install_cuda: true
@@ -142,6 +149,7 @@ jobs:
             suffix: ""
             target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
+            container: *ubuntu-2204
             lib_ext: so
             features: dnnl cuda-dynamic
             install_cuda: true
@@ -166,20 +174,20 @@ jobs:
           ref: ${{ needs.detect.outputs.sha }}
           persist-credentials: false
 
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          apt-get install -y build-essential ca-certificates curl patchelf perl pkg-config python3-pip
+          # CTranslate2 needs CMake 3.24, and Ubuntu 22.04 has 3.22.
+          pip3 install cmake==3.31.10
+
       # Cross-target toolchain install with component/target selection; the
       # rust-toolchain action is the maintained convention here over hand-rolled rustup.
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable # zizmor: ignore[superfluous-actions]
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: ${{ matrix.target }}
-
-      # --- Linux build dependencies ---
-
-      - name: Install Linux build deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake perl libclang-dev pkg-config
 
       - name: Install CUDA toolkit
         if: matrix.install_cuda
@@ -188,13 +196,13 @@ jobs:
         run: |
           # CUDA dynamic-loading still needs the SDK at *build* time to
           # compile the .cu kernels; libcudart is loaded lazily at run time.
-          DISTRO=ubuntu2404
+          DISTRO=ubuntu2204
           KEYRING=cuda-keyring_1.1-1_all.deb
-          wget -q "https://developer.download.nvidia.com/compute/cuda/repos/${DISTRO}/${ARCH}/${KEYRING}"
-          sudo dpkg -i "${KEYRING}"
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cuda-toolkit-12-6
-          echo "PATH=/usr/local/cuda/bin:$PATH" >> "$GITHUB_ENV"
+          curl -fsSLO "https://developer.download.nvidia.com/compute/cuda/repos/${DISTRO}/${ARCH}/${KEYRING}"
+          dpkg -i "${KEYRING}"
+          apt-get update
+          apt-get install -y --no-install-recommends cuda-toolkit-12-6
+          echo /usr/local/cuda/bin >> "$GITHUB_PATH"
 
       # --- Build ---
 
@@ -205,8 +213,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: release-${{ matrix.id }}-${{ hashFiles('native/whisper_ct2_native/Cargo.lock') }}
-          restore-keys: release-${{ matrix.id }}-
+          key: release-${{ matrix.id }}-${{ matrix.container }}-${{ hashFiles('native/whisper_ct2_native/Cargo.lock') }}
+          restore-keys: release-${{ matrix.id }}-${{ matrix.container }}-
 
       - name: Build NIF
         working-directory: native/whisper_ct2_native
@@ -231,6 +239,12 @@ jobs:
           else
             REPORT="$(ldd -r "$NIF" 2>&1)" || { echo "$REPORT"; exit 1; }
             MISSING="$(grep -E 'not found|undefined symbol' <<< "$REPORT" | grep -v 'undefined symbol: enif_' || true)"
+            # README.md promises this glibc.
+            FLOOR="$({ echo GLIBC_2.35; objdump -T "$NIF" | grep -o 'GLIBC_[0-9.]*'; } | sort -V | tail -n1)"
+            if [ "$FLOOR" != GLIBC_2.35 ]; then
+              echo "::error::The NIF needs $FLOOR"
+              exit 1
+            fi
           fi
           if [ -n "$MISSING" ]; then
             echo "$MISSING"
@@ -257,7 +271,20 @@ jobs:
 
           cp "${SRC_DIR}/${SRC_NAME}" "${STAGE_DIR}/${LIB_NAME}"
 
-          tar -czf "${LIB_NAME}.tar.gz" -C "${STAGE_DIR}" .
+          # The slim Debian images have no libgomp, so the archive brings it.
+          # GCC's static one does not link into a shared library.
+          if [ "$RUNNER_OS" = Linux ] && grep -q libgomp <<< "$(ldd "${STAGE_DIR}/${LIB_NAME}")"; then
+            cp -L "/usr/lib/$(uname -m)-linux-gnu/libgomp.so.1" "${STAGE_DIR}/"
+            patchelf --set-rpath '$ORIGIN' "${STAGE_DIR}/${LIB_NAME}"
+            {
+              dpkg-query -W -f 'libgomp.so.1 is an unchanged copy from the package ${Package} ${Version} of Ubuntu.\nSource: https://launchpad.net/ubuntu/+source/${source:Package}/${source:Version}\n\n' libgomp1
+              cat /usr/share/doc/libgomp1/copyright /usr/share/common-licenses/GPL-3
+            } > "${STAGE_DIR}/LICENSE-libgomp.txt"
+          fi
+
+          # Without the stage folder itself, whose 0700 mode would reach
+          # priv/native.
+          (cd "${STAGE_DIR}" && tar -czf "${OLDPWD}/${LIB_NAME}.tar.gz" -- *)
           rm -rf "${STAGE_DIR}"
 
       # The release keeps its own copy, so the artifact only has to outlive
