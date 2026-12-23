@@ -203,13 +203,13 @@ pub(crate) fn transcribe_many(
     // and the SOT block, which empties the output on certain prompts.
     let initial_prompt_tokens = match &request.initial_prompt {
         Some(text) if !text.trim().is_empty() => {
-            encode_plain(tokenizer, &format!(" {}", text.trim()))?
+            encode_plain(tokenizer, format!(" {}", text.trim()))?
         }
         _ => Vec::new(),
     };
     let prefix_tokens = match &request.prefix {
         Some(text) if !text.trim().is_empty() => {
-            encode_plain(tokenizer, &format!(" {}", text.trim()))?
+            encode_plain(tokenizer, format!(" {}", text.trim()))?
         }
         _ => Vec::new(),
     };

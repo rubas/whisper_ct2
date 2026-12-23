@@ -1,7 +1,7 @@
 #![allow(clippy::cast_precision_loss)]
 
 use anyhow::{Result, anyhow};
-use tokenizers::{DecodeOptions, EncodeOptions, Tokenizer};
+use tokenizers::{DecodeOptions, EncodeOptions, Encoding, Tokenizer};
 
 /// IDs of every Whisper special token we need to interpret the generated
 /// sequence. Resolved once at model load by querying the HF tokenizer.
@@ -68,14 +68,14 @@ pub(crate) fn token_id(inner: &Tokenizer, token: &str) -> Result<u32> {
         .ok_or_else(|| anyhow!("token {token} missing from tokenizer vocab"))
 }
 
-pub(crate) fn encode_plain(tokenizer: &Tokenizer, text: &str) -> Result<Vec<String>> {
+pub(crate) fn encode_plain(tokenizer: &Tokenizer, text: String) -> Result<Vec<String>> {
     let encodings = tokenizer
         .encode(text, &EncodeOptions::no_specials())
         .wait()
         .map_err(|e| anyhow!("failed to tokenize prompt text: {e}"))?;
     encodings
         .iter()
-        .flat_map(|encoding| encoding.ids())
+        .flat_map(Encoding::ids)
         .map(|&id| {
             tokenizer
                 .id_to_token(id)
