@@ -1,8 +1,8 @@
 name: Integration
 
-# Slow path: downloads ~75 MB Whisper model + JFK audio fixture and runs a
-# real end-to-end CTranslate2 transcription. Not gated on every PR; kept on
-# manual dispatch + a weekly cron so upstream model/audio source rot is
+# Slow path: downloads two Whisper models (~150 MB) + JFK audio fixture and
+# runs real end-to-end CTranslate2 transcriptions. Not gated on every PR; kept
+# on manual dispatch + a weekly cron so upstream model/audio source rot is
 # noticed within a week.
 
 on:

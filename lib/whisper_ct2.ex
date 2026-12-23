@@ -111,7 +111,10 @@ defmodule WhisperCt2 do
   @doc """
   Loads a CTranslate2 Whisper model from a directory.
 
-  See the `WhisperCt2` module doc for required model files.
+  The directory must contain `model.bin`, `config.json`, `tokenizer.json`,
+  `vocabulary.txt` or `vocabulary.json`, and `preprocessor_config.json`. Most
+  `faster-whisper` repositories on Hugging Face lack the last one. The
+  [README](readme.html#models) says where to get it.
 
   ## Options
 

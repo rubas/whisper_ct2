@@ -10,9 +10,10 @@ the public API. This file holds the rules for work in the repo.
   `WHISPER_CT2_BUILD=0` is set, which only the Hex publish job does. The
   first compile builds CTranslate2 and takes about 10 minutes. Later compiles
   reuse the Cargo target directory.
-- `task test:integration` downloads the tiny model and the JFK clip (about
-  75 MB) and runs a real transcription. CI runs it weekly and on manual
-  dispatch, never on a pull request. Run it locally after you change the NIF.
+- `task test:integration` downloads the tiny.en and tiny models and the JFK
+  clip (about 150 MB) and runs real transcriptions. CI runs it weekly and on
+  manual dispatch, never on a pull request. Run it locally after you change
+  the NIF.
 - `tools/*/generate.py` write the golden fixtures from `faster-whisper`. Run
   them only when the reference implementation changes.
 - `test/fixtures/` is gitignored and downloaded on demand, except the
