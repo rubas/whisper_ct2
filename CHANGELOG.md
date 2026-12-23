@@ -6,7 +6,7 @@
 
 - A source build with CUDA 13 compiles again. CUDA 13 dropped the
   architectures 5.3 to 7.0 of the default `CUDAARCHS`, so nvcc stopped with
-  `Unsupported gpu architecture`. `mix compile` now passes cargo only the
+  `Unsupported gpu architecture`. ct2rs-sys now builds only for the
   architectures that the installed nvcc supports.
 
 ### Changed
@@ -24,7 +24,7 @@
   in f32 at 16 chunks. Long single recordings passed to `transcribe/3` share
   this cap with `transcribe_batch/3` and must be split into smaller calls when
   they exceed 16 chunks.
-- ct2rs 0.10.4 -> ct2rs-sys 0.11.5. ct2rs 0.11 moved the raw CTranslate2
+- ct2rs 0.10.4 -> ct2rs-sys 0.12.0. ct2rs 0.11 moved the raw CTranslate2
   bindings that the NIF calls into the ct2rs-sys crate, and the NIF now
   depends on that crate directly. The precompiled NIFs vendor CTranslate2
   4.9.2 (was 4.8.5). `StorageView::new` now rejects a shape that holds more
