@@ -14,7 +14,7 @@ backends.
 
 ```elixir
 def deps do
-  [{:whisper_ct2, "~> 0.7.0"}]
+  [{:whisper_ct2, "~> 0.8.0"}]
 end
 ```
 
