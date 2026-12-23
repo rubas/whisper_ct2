@@ -13,27 +13,13 @@ rustler = "0.39.0"
 # The NIF calls only the raw CTranslate2 bindings, which ct2rs 0.11 moved
 # into ct2rs-sys. The ct2rs crate adds only its high-level wrappers.
 ct2rs-sys = { version = "0.12.0", default-features = false, features = ["ruy", "cuda-small-binary"] }
-mel_spec = "0.5"
-# `ndarray` must stay on the major/minor of mel_spec 0.5: `mel_spec::mel`
-# returns the `Array2` that we keep as the filterbank.
-ndarray = "0.16"
 # Only the `onig` regex engine of the default features: the others serve
 # training and progress bars.
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
-# Used directly for the per-chunk center-padded STFT that matches
-# faster-whisper's FeatureExtractor. `mel_spec`'s streaming Spectrogram
-# can't express center=True with reflect padding, so we plan the FFT
-# ourselves.
 rustfft = "6.4"
-# `parking_lot::Mutex` avoids `std::sync::Mutex`'s poisoning behaviour
-# (a panic under the lock would otherwise brick the loaded model for the
-# rest of its lifetime). `ct2rs_sys::Whisper` is `Send + Sync`; the mutex
-# deliberately serialises inference per model to bound CTranslate2 memory
-# and thread use. Rationale and cost on `WhisperResource` in `lib.rs`.
-parking_lot = "0.13"
 
 [dev-dependencies]
 # Throwaway model directories for `Preprocessor::load` validation tests.
@@ -66,9 +52,7 @@ openblas = ["ct2rs-sys/openblas"]
 accelerate = ["ct2rs-sys/accelerate"]
 
 [lints.rust]
-# `deny` rather than `forbid`: ndarray's `s!` macro emits internal
-# `#[allow(unsafe_code)]` attributes that `forbid` would reject. Any unsafe
-# block we write ourselves still triggers a hard error.
+# `deny` rather than `forbid`: only the test-only `enif_stubs` allows it.
 unsafe_code = "deny"
 missing_docs = "warn"
 unreachable_pub = "warn"
