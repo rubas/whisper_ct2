@@ -3,7 +3,7 @@ defmodule WhisperCt2.IntegrationTest do
   End-to-end transcription test using the real `faster-whisper-tiny.en` model
   and the canonical JFK clip from the whisper.cpp samples.
 
-  Excluded from the default `mix test` run because it downloads ~75 MB on
+  Excluded from the default `mix test` run because it downloads ~150 MB on
   first execution and takes ~10s of CPU per call. Run with:
 
       mix test --include integration

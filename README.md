@@ -42,14 +42,14 @@ CTranslate2 format. The directory must contain these files:
 model.bin
 config.json
 tokenizer.json
-vocabulary.txt
+vocabulary.txt (or vocabulary.json)
 preprocessor_config.json
 ```
 
-The [`Systran/faster-whisper-*`](https://huggingface.co/Systran) repositories
-have the first four files, but not `preprocessor_config.json`. Copy that file
-from the `openai/whisper-*` repository of the same size, because `large-v3` and
-`large-v3-turbo` use 128 mel bins and the other sizes 80:
+Of the [`Systran/faster-whisper-*`](https://huggingface.co/Systran)
+repositories, `large-v3` has all five files. The other sizes lack
+`preprocessor_config.json`. Copy that file from the `openai/whisper-*`
+repository of the same size:
 
 ```bash
 uvx hf download Systran/faster-whisper-tiny.en \
@@ -240,8 +240,9 @@ The unit tests need no network:
 mix test
 ```
 
-The end-to-end test downloads the `faster-whisper-tiny.en` model (about 75 MB)
-and the `jfk.wav` clip from the whisper.cpp samples into `test/fixtures/`:
+The end-to-end test downloads the `faster-whisper-tiny.en` and
+`faster-whisper-tiny` models (about 150 MB) and the `jfk.wav` clip from the
+whisper.cpp samples into `test/fixtures/`:
 
 ```bash
 mix test --include integration

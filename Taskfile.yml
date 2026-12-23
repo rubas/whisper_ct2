@@ -35,7 +35,7 @@ tasks:
       - mix test --color
 
   test:integration:
-    desc: End-to-end Whisper transcription against the tiny model (~75 MB download on first run)
+    desc: End-to-end Whisper transcription against the tiny.en and tiny models (~150 MB download on first run)
     deps: [compile]
     cmds:
       - mix test --include integration --color
