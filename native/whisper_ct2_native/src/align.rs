@@ -764,21 +764,21 @@ mod tests {
     /// alphabet (`Ġ` = space, `Ã¶` = the two UTF-8 bytes of `ö`), and the
     /// ByteLevel decoder maps them back to bytes before UTF-8 decoding.
     fn byte_level_tokenizer(entries: &[(&str, u32)]) -> Tokenizer {
-        use tokenizers::DecoderWrapper;
-        use tokenizers::decoders::byte_level::ByteLevel;
-        use tokenizers::models::bpe::{BPE, Vocab};
-
-        let vocab: Vocab = entries
-            .iter()
-            .map(|(surface, id)| ((*surface).to_owned(), *id))
-            .collect();
-        let bpe = BPE::builder()
-            .vocab_and_merges(vocab, Vec::new())
-            .build()
-            .expect("valid test vocab");
-        let mut tokenizer = Tokenizer::new(bpe);
-        tokenizer.with_decoder(Some(DecoderWrapper::ByteLevel(ByteLevel::default())));
-        tokenizer
+        let vocab: std::collections::HashMap<&str, u32> = entries.iter().copied().collect();
+        let byte_level = serde_json::json!({
+            "type": "ByteLevel",
+            "add_prefix_space": false,
+            "trim_offsets": true,
+            "use_regex": true,
+        });
+        let json = serde_json::json!({
+            "version": "1.0",
+            "added_tokens": [],
+            "pre_tokenizer": byte_level,
+            "decoder": byte_level,
+            "model": { "type": "BPE", "vocab": vocab, "merges": [] },
+        });
+        tokenizers::from_str(&json.to_string()).expect("valid test tokenizer")
     }
 
     /// `"Das ist schön, oder?"` as byte-alphabet vocab surfaces. `ö` is

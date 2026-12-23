@@ -396,7 +396,7 @@ fn nif_load_model(env: Env<'_>, path: String, opts: LoadOpts) -> Term<'_> {
         })?;
 
         let tokenizer =
-            Tokenizer::from_file(path_buf.join("tokenizer.json")).map_err(|reason| {
+            tokenizers::from_file(path_buf.join("tokenizer.json")).map_err(|reason| {
                 NativeError::new("load_error", "failed to load tokenizer.json")
                     .with_detail("reason", reason.to_string())
                     .with_detail("path", path.clone())
