@@ -202,7 +202,7 @@ jobs:
           dpkg -i "${KEYRING}"
           apt-get update
           apt-get install -y --no-install-recommends cuda-toolkit-12-6
-          echo "PATH=/usr/local/cuda/bin:$PATH" >> "$GITHUB_ENV"
+          echo /usr/local/cuda/bin >> "$GITHUB_PATH"
 
       # --- Build ---
 
