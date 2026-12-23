@@ -19,6 +19,8 @@ use rustler::{Encoder, Env, NifMap, ResourceArc, Term};
 use tokenizers::Tokenizer;
 
 mod align;
+#[cfg(all(test, target_os = "linux"))]
+mod enif_stubs;
 mod errors;
 mod preprocessor;
 mod tokens;
