@@ -34,10 +34,10 @@ defmodule WhisperCt2 do
   use `ffmpeg`, a dedicated library, or your platform's audio stack
   before calling in.
 
-  Audio longer than the Whisper 30 s window is chunked internally; the
-  encoder runs once across every chunk in the batch. Diarization-driven
-  workflows that need many short splices should use
-  `transcribe_batch/3`.
+  Audio longer than the Whisper 30 s window is chunked internally and runs
+  in groups of 16 chunks, so the model needs no more memory for an hour of
+  audio than for 8 minutes. Diarization-driven workflows that need many
+  short splices should use `transcribe_batch/3`.
   """
 
   alias WhisperCt2.{Error, Model, Native, Segment, Transcription, Word}
@@ -72,7 +72,6 @@ defmodule WhisperCt2 do
           | {:device_indices, [non_neg_integer(), ...]}
           | {:num_threads_per_replica, non_neg_integer()}
           | {:max_queued_batches, integer()}
-          | {:cpu_core_offset, integer()}
 
   @devices [:cpu, :cuda, :auto]
   @compute_types [
@@ -106,10 +105,7 @@ defmodule WhisperCt2 do
            }}
           | {:error, Error.t()}
   def available_devices do
-    case Native.available_devices() do
-      {:ok, info} -> {:ok, info}
-      {:error, payload} -> {:error, Error.from_native(payload)}
-    end
+    native_call(Native.available_devices())
   end
 
   @doc """
@@ -125,10 +121,11 @@ defmodule WhisperCt2 do
   - `:compute_type` - precision used at inference. `:default` keeps the
     model's stored quantisation; `:auto` picks the fastest supported on
     this device.
-  - `:device_indices` - non-empty list of GPU indices (default `[0]`).
+  - `:device_indices` - non-empty list of GPU indices (default `[0]`). A
+    model runs one call at a time, so a second index makes nothing faster.
+    To use several GPUs, load one model per GPU.
   - `:num_threads_per_replica` - intra-op threads. `0` lets CTranslate2 pick.
-  - `:max_queued_batches`, `:cpu_core_offset` - passed through to
-    CTranslate2.
+  - `:max_queued_batches` - passed through to CTranslate2.
   """
   @spec load_model(Path.t(), [load_opt()]) :: {:ok, Model.t()} | {:error, Error.t()}
   def load_model(path, opts \\ [])
@@ -183,8 +180,7 @@ defmodule WhisperCt2 do
       compute_type: opts |> Keyword.get(:compute_type) |> atom_to_string(),
       device_indices: Keyword.get(opts, :device_indices),
       num_threads_per_replica: Keyword.get(opts, :num_threads_per_replica),
-      max_queued_batches: Keyword.get(opts, :max_queued_batches),
-      cpu_core_offset: Keyword.get(opts, :cpu_core_offset)
+      max_queued_batches: Keyword.get(opts, :max_queued_batches)
     }
   end
 
@@ -205,8 +201,8 @@ defmodule WhisperCt2 do
   - `:initial_prompt` - free-text context prepended via `<|startofprev|>`
     to bias decoding. Only its last `min(max_length, 448) / 2 - 1` tokens
     are used.
-  - `:prefix` - forced text the generation must start with. Only its first
-    `min(max_length, 448) / 2 - 1` tokens are used.
+  - `:prefix` - forced text the transcript of each audio must start with.
+    Only its first `min(max_length, 448) / 2 - 1` tokens are used.
   - `:word_timestamps` - when `true`, attaches `:words` to each segment
     via one extra batched DTW alignment pass. Default `false`.
   - `:with_timestamps` - when `true` (default) the prompt asks the model
@@ -235,9 +231,8 @@ defmodule WhisperCt2 do
   end
 
   @doc """
-  Transcribes a list of audios in one batched `generate` call. Every
-  chunk of every input shares a single encoder forward pass; output
-  preserves input order.
+  Transcribes a list of audios. Chunks of different audios share encoder
+  passes of up to 16 chunks; output preserves input order.
 
   Options are the same as `transcribe/3`. `:language` applies to every
   audio in the batch; pass `nil` to auto-detect per-audio.
@@ -407,8 +402,7 @@ defmodule WhisperCt2 do
       compute_type: &(&1 in @compute_types),
       device_indices: &non_empty_list_of_device_indices?/1,
       num_threads_per_replica: &non_neg_u32?/1,
-      max_queued_batches: &i32?/1,
-      cpu_core_offset: &i32?/1
+      max_queued_batches: &i32?/1
     }
   end
 

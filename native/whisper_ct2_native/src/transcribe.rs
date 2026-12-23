@@ -26,37 +26,30 @@ use crate::tokens::{
     decode_ids, encode_plain, language_token, split_sub_segments, token_id,
 };
 
-/// Cap on total Whisper chunks encoded in one call. Because `transcribe_many`
-/// runs one encoder pass across every chunk of every input and CTranslate2
-/// leaves `FusedAttention` disabled on CPU and CUDA, encoder self-attention
-/// materializes the full `[chunks, heads, 1500, 1500]` score tensor. On
-/// `large` checkpoints (20 heads), that single tensor is 180,000,000 bytes
-/// (~172 MiB) per chunk in f32 (85.8 MiB in f16). At 16 chunks (8 min of
-/// 30 s windows), it stays at 2,880,000,000 bytes (~2.68 GiB in f32,
-/// ~1.34 GiB in f16) and the first convolution output (`d_model = 1280`,
-/// 3,000 frames, f32) stays at ~234 MiB, instead of hundreds of gigabytes at
-/// the 2 GiB mel cap alone. Enforced by [`validate_feature_budget`] from
-/// sample counts alone, before any PCM decode or mel allocation.
-pub(crate) const MAX_ENCODER_CHUNKS: usize = 16;
+/// Whisper chunks per encoder pass. CTranslate2 leaves `FusedAttention`
+/// disabled on CPU and CUDA, so encoder self-attention materializes the full
+/// `[chunks, heads, 1500, 1500]` score tensor. On `large` checkpoints
+/// (20 heads), that single tensor is 180,000,000 bytes (~172 MiB) per chunk
+/// in f32 (85.8 MiB in f16). At 16 chunks, it stays at 2,880,000,000 bytes
+/// (~2.68 GiB in f32, ~1.34 GiB in f16). `transcribe_many` runs one pass per
+/// window of this many chunks, so the length of the input doesn't raise the
+/// memory of the model.
+const ENCODER_WINDOW_CHUNKS: usize = 16;
 
 /// Cap on the flat mel buffer (`total_chunks * n_mels * nb_max_frames` f32
 /// elements), plus the per-chunk pad buffer and mel filterbank build in
-/// `Preprocessor::load`. On standard Whisper configs (80 or 128 mel bins by
-/// 3,000 frames), [`MAX_ENCODER_CHUNKS`] binds first (~15 MiB or ~23 MiB).
-/// This byte cap still rejects oversized custom `preprocessor_config.json`
-/// shapes inside [`validate_feature_budget`] from sample counts alone, before
-/// any mel chunk is allocated.
+/// `Preprocessor::load`. On standard Whisper configs it allows 18.6 hours of
+/// audio with 80 mel bins and 11.6 hours with 128.
 pub(crate) const MAX_FEATURE_BUFFER_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
-/// Validates the projected chunk count and flat mel buffer against
-/// [`MAX_ENCODER_CHUNKS`] and [`MAX_FEATURE_BUFFER_BYTES`] using sample counts
-/// alone, so an oversized single audio or batch is rejected before any PCM
-/// decode or mel allocation. The NIF layer calls this with `byte_len / 4` per
-/// input. Returns the projected element count of the flat buffer.
+/// Validates the projected flat mel buffer against
+/// [`MAX_FEATURE_BUFFER_BYTES`] using sample counts alone, so an oversized
+/// single audio or batch is rejected before any PCM decode or mel allocation.
+/// The NIF layer calls this with `byte_len / 4` per input.
 pub(crate) fn validate_feature_budget(
     preprocessor: &Preprocessor,
     sample_lengths: impl IntoIterator<Item = usize>,
-) -> Result<usize> {
+) -> Result<()> {
     let n_mels = preprocessor.feature_size;
     let chunk_length = preprocessor.nb_max_frames;
     let mut total_chunks: usize = 0;
@@ -65,16 +58,10 @@ pub(crate) fn validate_feature_budget(
             .checked_add(samples_len.div_ceil(preprocessor.n_samples))
             .ok_or_else(|| invalid_request("batch chunk count overflows usize"))?;
     }
-    if total_chunks > MAX_ENCODER_CHUNKS {
-        return Err(invalid_request(format!(
-            "batch chunk count {total_chunks} exceeds {MAX_ENCODER_CHUNKS} chunk cap; \
-             split the input into smaller calls"
-        )));
-    }
-    let elements = total_chunks
+    let bytes = total_chunks
         .checked_mul(n_mels)
-        .and_then(|n| n.checked_mul(chunk_length));
-    let bytes = elements.and_then(|n| n.checked_mul(std::mem::size_of::<f32>()));
+        .and_then(|n| n.checked_mul(chunk_length))
+        .and_then(|n| n.checked_mul(std::mem::size_of::<f32>()));
     match bytes {
         Some(b) if b > MAX_FEATURE_BUFFER_BYTES => Err(invalid_request(format!(
             "batch feature buffer {b} bytes exceeds {MAX_FEATURE_BUFFER_BYTES} byte cap; \
@@ -84,7 +71,7 @@ pub(crate) fn validate_feature_budget(
             "batch feature buffer size overflows usize \
              (total_chunks={total_chunks}, n_mels={n_mels}, chunk_length={chunk_length})"
         ))),
-        Some(_) => Ok(elements.expect("bytes is Some only when elements is")),
+        Some(_) => Ok(()),
     }
 }
 
@@ -134,18 +121,22 @@ struct ChunkState {
     num_frames: usize,
 }
 
-/// Transcribes multiple audios in a single batched `generate` call.
-/// Language detection (when not pinned) reads the first chunk of each audio
-/// from the same encoder output. `feature_elements` is what
-/// [`validate_feature_budget`] returned for these audios.
+/// Transcribes multiple audios in windows of [`ENCODER_WINDOW_CHUNKS`]
+/// chunks. A window can hold several short audios, and a long audio can span
+/// several windows. Language detection (when not pinned) reads the first chunk
+/// of each audio from the encoder output of its window.
+///
+/// `caller_alive` runs before the features of each audio and before each
+/// window. A long call holds the model and a dirty scheduler thread, so it
+/// stops when nobody waits for the result.
 pub(crate) fn transcribe_many(
     whisper: &Whisper,
     tokenizer: &Tokenizer,
     preprocessor: &Preprocessor,
     specials: &SpecialTokens,
     audios: &[&[f32]],
-    feature_elements: usize,
     request: &TranscribeRequest,
+    caller_alive: impl Fn() -> bool,
 ) -> Result<Vec<TranscriptionResult>> {
     if audios.is_empty() {
         return Ok(Vec::new());
@@ -166,35 +157,45 @@ pub(crate) fn transcribe_many(
         None => None,
     };
 
-    let mut chunk_counts: Vec<usize> = Vec::with_capacity(audios.len());
-    let mut per_audio_duration: Vec<f32> = Vec::with_capacity(audios.len());
+    let n_mels = preprocessor.feature_size;
+    let chunk_length = preprocessor.nb_max_frames;
+    let chunk_counts: Vec<usize> = audios
+        .iter()
+        .map(|samples| samples.len().div_ceil(preprocessor.n_samples))
+        .collect();
+    let chunk_offsets = compute_chunk_offsets(&chunk_counts);
+    let total_chunks: usize = chunk_counts.iter().sum();
+
+    let ensure_caller = || {
+        if caller_alive() {
+            Ok(())
+        } else {
+            Err(runtime_error(
+                "calling process exited before the transcription completed",
+            ))
+        }
+    };
 
     // Finiteness needs no re-check here: the NIF boundary rejects
     // non-finite PCM and `build_chunks` rejects mel power overflow, so
     // every value in these chunks is already known finite.
-    let mut flat: Vec<f32> = Vec::with_capacity(feature_elements);
+    let mut flat: Vec<f32> = Vec::with_capacity(total_chunks * n_mels * chunk_length);
     for samples in audios {
+        ensure_caller()?;
         let chunks = preprocessor
             .build_chunks(samples)
             .context("building mel chunks")?;
         for chunk in &chunks {
             flat.extend(chunk.iter().copied());
         }
-        chunk_counts.push(chunks.len());
-        per_audio_duration.push(samples.len() as f32 / preprocessor.sampling_rate as f32);
     }
 
-    let chunk_offsets = compute_chunk_offsets(&chunk_counts);
-    let total_chunks: usize = chunk_counts.iter().sum();
-    let n_mels = preprocessor.feature_size;
-    let chunk_length = preprocessor.nb_max_frames;
-
-    let features = StorageView::new(
-        &[total_chunks, n_mels, chunk_length],
-        &mut flat,
-        Device::CPU,
-    )
-    .map_err(|e| anyhow!("StorageView::new failed: {e}"))?;
+    // `(audio_idx, within_audio_idx)` of every chunk in the flat buffer.
+    let chunk_index: Vec<(usize, usize)> = chunk_counts
+        .iter()
+        .enumerate()
+        .flat_map(|(audio_idx, &count)| (0..count).map(move |within| (audio_idx, within)))
+        .collect();
 
     // faster-whisper prepends a space before tokenising both initial_prompt
     // and prefix so the first BPE token carries the leading-space marker.
@@ -213,87 +214,111 @@ pub(crate) fn transcribe_many(
         _ => Vec::new(),
     };
 
-    // Encode once; reuse for language detection, generate, and (optionally)
-    // align. CTranslate2 skips its encoder for input that is already
-    // encoded (`WhisperReplica::maybe_encode`).
-    let encoder_output = whisper
-        .encode(&features, false)
-        .map_err(|e| anyhow!("Whisper::encode failed: {e}"))?;
-
-    let per_audio_languages: Vec<String> = if let Some(token) = pinned_language {
-        vec![token; audios.len()]
-    } else {
-        let detected = whisper
-            .detect_language(&encoder_output)
-            .map_err(|e| anyhow!("Whisper::detect_language failed: {e}"))?;
-        if detected.len() != total_chunks {
-            return Err(runtime_error(format!(
-                "expected {total_chunks} language detection results, got {}",
-                detected.len()
-            )));
-        }
-        // Each audio takes the best candidate of its first chunk.
-        chunk_offsets[..audios.len()]
-            .iter()
-            .map(|&first_chunk| {
-                detected[first_chunk]
-                    .first()
-                    .map(|best| best.language.clone())
-                    .ok_or_else(|| runtime_error("detect_language returned no candidates"))
-            })
-            .collect::<Result<_>>()?
-    };
-
-    let emit_timestamps = request.with_timestamps || request.word_timestamps;
-
-    let mut prompts: Vec<Vec<String>> = Vec::with_capacity(total_chunks);
-    for (audio_idx, &count) in chunk_counts.iter().enumerate() {
-        let lang_token = &per_audio_languages[audio_idx];
-        for _ in 0..count {
-            let parts = PromptParts {
-                sot: SOT,
-                startofprev: STARTOFPREV,
-                language_token: lang_token,
-                transcribe: TRANSCRIBE,
-                no_timestamps: NO_TIMESTAMPS,
-                initial_prompt: &initial_prompt_tokens,
-                prefix: &prefix_tokens,
-                with_timestamps: emit_timestamps,
-                multilingual,
-                max_length: request.options.max_length,
-            };
-            prompts.push(parts.build());
-        }
-    }
-    let prompt_refs: Vec<Vec<&str>> = prompts
-        .iter()
-        .map(|p| p.iter().map(String::as_str).collect())
-        .collect();
-
     let mut opts = request.options.clone();
     opts.return_no_speech_prob = true;
     opts.return_scores = true;
 
-    let generated = whisper
-        .generate(&encoder_output, &prompt_refs, &opts)
-        .map_err(|e| anyhow!("Whisper::generate failed: {e}"))?;
-    if generated.len() != total_chunks {
-        return Err(anyhow!(
-            "expected {} generation results, got {}",
-            total_chunks,
-            generated.len()
-        ));
-    }
-
+    let emit_timestamps = request.with_timestamps || request.word_timestamps;
     let chunk_duration_s = preprocessor.n_samples as f32 / preprocessor.sampling_rate as f32;
 
+    // Without a pinned language, each window adds the audios that start in it.
+    let detect_language = pinned_language.is_none();
+    let mut per_audio_languages: Vec<String> =
+        pinned_language.map_or_else(Vec::new, |token| vec![token; audios.len()]);
+    let mut generated = Vec::with_capacity(total_chunks);
     let mut chunk_state: Vec<ChunkState> = Vec::with_capacity(total_chunks);
-    for (audio_idx, &count) in chunk_counts.iter().enumerate() {
-        for within_audio_idx in 0..count {
-            let chunk_offset_s = within_audio_idx as f32 * chunk_duration_s;
-            let global_idx = chunk_offsets[audio_idx] + within_audio_idx;
+    let mut words_per_chunk: Vec<Vec<Vec<crate::align::Word>>> = Vec::new();
 
-            let token_ids = generated[global_idx]
+    let window_elements = ENCODER_WINDOW_CHUNKS * n_mels * chunk_length;
+    for (window, window_features) in chunk_index
+        .chunks(ENCODER_WINDOW_CHUNKS)
+        .zip(flat.chunks_mut(window_elements))
+    {
+        ensure_caller()?;
+
+        let features = StorageView::new(
+            &[window.len(), n_mels, chunk_length],
+            window_features,
+            Device::CPU,
+        )
+        .map_err(|e| anyhow!("StorageView::new failed: {e}"))?;
+
+        // Encode once; reuse for language detection, generate, and
+        // (optionally) align. CTranslate2 skips its encoder for input that is
+        // already encoded (`WhisperReplica::maybe_encode`).
+        let encoder_output = whisper
+            .encode(&features, false)
+            .map_err(|e| anyhow!("Whisper::encode failed: {e}"))?;
+
+        if detect_language && window.iter().any(|&(_, within)| within == 0) {
+            let detected = whisper
+                .detect_language(&encoder_output)
+                .map_err(|e| anyhow!("Whisper::detect_language failed: {e}"))?;
+            if detected.len() != window.len() {
+                return Err(runtime_error(format!(
+                    "expected {} language detection results, got {}",
+                    window.len(),
+                    detected.len()
+                )));
+            }
+            // Each audio takes the best candidate of its first chunk.
+            for (candidates, _) in detected
+                .iter()
+                .zip(window)
+                .filter(|(_, (_, within))| *within == 0)
+            {
+                let best = candidates
+                    .first()
+                    .ok_or_else(|| runtime_error("detect_language returned no candidates"))?;
+                per_audio_languages.push(best.language.clone());
+            }
+        }
+
+        // sys::Whisper::align takes one start_sequence for the whole window,
+        // so every audio in the batch must share the same SOT block we
+        // use at generate time. For multilingual auto-detect this means
+        // every audio's detected language must match. `*.en` checkpoints
+        // are pinned to English upstream.
+        let align_language = if request.word_timestamps {
+            Some(uniform_align_language(&per_audio_languages)?)
+        } else {
+            None
+        };
+
+        let prompts: Vec<Vec<String>> = window
+            .iter()
+            .map(|&(audio_idx, within)| {
+                PromptParts {
+                    sot: SOT,
+                    startofprev: STARTOFPREV,
+                    language_token: &per_audio_languages[audio_idx],
+                    transcribe: TRANSCRIBE,
+                    no_timestamps: NO_TIMESTAMPS,
+                    initial_prompt: &initial_prompt_tokens,
+                    // Like faster-whisper, only the start of an audio takes the prefix.
+                    prefix: if within == 0 { &prefix_tokens } else { &[] },
+                    with_timestamps: emit_timestamps,
+                    multilingual,
+                    max_length: request.options.max_length,
+                }
+                .build()
+            })
+            .collect();
+
+        let window_generated = whisper
+            .generate(&encoder_output, &prompts, &opts)
+            .map_err(|e| anyhow!("Whisper::generate failed: {e}"))?;
+        if window_generated.len() != window.len() {
+            return Err(anyhow!(
+                "expected {} generation results, got {}",
+                window.len(),
+                window_generated.len()
+            ));
+        }
+
+        let window_start = chunk_state.len();
+        for (result, &(audio_idx, within_audio_idx)) in window_generated.iter().zip(window) {
+            let token_ids = result
                 .sequences_ids
                 .first()
                 .ok_or_else(|| anyhow!("generation result missing first hypothesis"))?;
@@ -301,64 +326,45 @@ pub(crate) fn transcribe_many(
                 .iter()
                 .map(|id| u32::try_from(*id).map_err(|_| anyhow!("token id {id} exceeds u32")))
                 .collect::<Result<_>>()?;
+            let samples_len = audios[audio_idx].len();
 
             chunk_state.push(ChunkState {
                 sub_segments: split_sub_segments(
                     &token_ids_u32,
                     specials.timestamp_begin,
-                    chunk_content_duration_s(
-                        audios[audio_idx].len(),
-                        within_audio_idx,
-                        preprocessor,
-                    ),
+                    chunk_content_duration_s(samples_len, within_audio_idx, preprocessor),
                 ),
-                offset_s: chunk_offset_s,
-                num_frames: encoder_frames_for_chunk(
-                    audios[audio_idx].len(),
-                    within_audio_idx,
-                    preprocessor,
-                ),
+                offset_s: within_audio_idx as f32 * chunk_duration_s,
+                num_frames: encoder_frames_for_chunk(samples_len, within_audio_idx, preprocessor),
             });
         }
+        generated.extend(window_generated);
+
+        if let Some(language_token) = align_language {
+            let align_start_sequence =
+                build_align_start_sequence(tokenizer, specials, multilingual, language_token)?;
+            let align_inputs: Vec<ChunkAlignInput<'_>> = chunk_state[window_start..]
+                .iter()
+                .map(|c| ChunkAlignInput {
+                    sub_segments: &c.sub_segments,
+                    chunk_offset_s: c.offset_s,
+                    num_frames: c.num_frames,
+                })
+                .collect();
+            words_per_chunk.extend(align_batch(
+                whisper,
+                tokenizer,
+                &encoder_output,
+                &align_inputs,
+                &AlignParams {
+                    start_sequence: &align_start_sequence,
+                    language_token,
+                    seconds_per_frame: preprocessor.seconds_per_encoder_frame(),
+                    median_filter_width: DEFAULT_MEDIAN_FILTER_WIDTH,
+                },
+            )?);
+        }
     }
-
-    let mut words_per_chunk: Vec<Vec<Vec<crate::align::Word>>> = if request.word_timestamps {
-        // sys::Whisper::align takes one start_sequence for the whole batch,
-        // so every audio in the batch must share the same SOT block we
-        // used at generate time. For multilingual auto-detect this means
-        // every audio's detected language must match. `*.en` checkpoints
-        // are pinned to English upstream.
-        let language_token = if multilingual {
-            uniform_align_language(&per_audio_languages)?
-        } else {
-            "<|en|>"
-        };
-        let align_start_sequence =
-            build_align_start_sequence(tokenizer, specials, multilingual, language_token)?;
-
-        let align_inputs: Vec<ChunkAlignInput<'_>> = chunk_state
-            .iter()
-            .map(|c| ChunkAlignInput {
-                sub_segments: &c.sub_segments,
-                chunk_offset_s: c.offset_s,
-                num_frames: c.num_frames,
-            })
-            .collect();
-        align_batch(
-            whisper,
-            tokenizer,
-            &encoder_output,
-            &align_inputs,
-            &AlignParams {
-                start_sequence: &align_start_sequence,
-                language_token,
-                seconds_per_frame: preprocessor.seconds_per_encoder_frame(),
-                median_filter_width: DEFAULT_MEDIAN_FILTER_WIDTH,
-            },
-        )?
-    } else {
-        Vec::new()
-    };
 
     // Materialise per-audio results.
     let mut output: Vec<TranscriptionResult> = Vec::with_capacity(audios.len());
@@ -433,7 +439,7 @@ pub(crate) fn transcribe_many(
 
         output.push(TranscriptionResult {
             language,
-            duration_s: per_audio_duration[audio_idx],
+            duration_s: audios[audio_idx].len() as f32 / preprocessor.sampling_rate as f32,
             segments,
         });
     }
@@ -617,38 +623,23 @@ mod tests {
     fn validate_feature_budget_pins_the_cap_boundary() {
         let preprocessor = tiny_preprocessor();
         let chunk_elems = 80 * 3_000;
+        let max_chunks = MAX_FEATURE_BUFFER_BYTES / (chunk_elems * size_of::<f32>());
 
-        // Five minutes of 16 kHz audio is 10 chunks, under the cap, and the
-        // projected element count must match the flat buffer exactly.
-        assert_eq!(
-            validate_feature_budget(&preprocessor, [16_000 * 300]).unwrap(),
-            10 * chunk_elems
-        );
-
-        // The exact chunk cap passes and one chunk past fails from sample
+        // The largest chunk count passes and one chunk past fails from sample
         // counts alone across full 30 s clips, 1-sample clips (each padded to
         // a full window), and a single long audio.
         for (ok_lengths, over_lengths) in [
             (
-                vec![480_000_usize; MAX_ENCODER_CHUNKS],
-                vec![480_000_usize; MAX_ENCODER_CHUNKS + 1],
+                vec![480_000_usize; max_chunks],
+                vec![480_000_usize; max_chunks + 1],
             ),
-            (
-                vec![1_usize; MAX_ENCODER_CHUNKS],
-                vec![1_usize; MAX_ENCODER_CHUNKS + 1],
-            ),
-            (
-                vec![480_000 * MAX_ENCODER_CHUNKS],
-                vec![480_000 * MAX_ENCODER_CHUNKS + 1],
-            ),
+            (vec![1_usize; max_chunks], vec![1_usize; max_chunks + 1]),
+            (vec![480_000 * max_chunks], vec![480_000 * max_chunks + 1]),
         ] {
-            assert_eq!(
-                validate_feature_budget(&preprocessor, ok_lengths).unwrap(),
-                MAX_ENCODER_CHUNKS * chunk_elems
-            );
+            validate_feature_budget(&preprocessor, ok_lengths).unwrap();
             let err = validate_feature_budget(&preprocessor, over_lengths).unwrap_err();
             assert_eq!(kind_from_chain(&err), Some("invalid_request"));
-            assert!(format!("{err:#}").contains("exceeds"));
+            assert!(format!("{err:#}").contains("bytes exceeds"));
         }
 
         // Summing chunk counts rejects usize overflow instead of wrapping.
@@ -661,7 +652,7 @@ mod tests {
         assert!(format!("{err:#}").contains("overflows"));
 
         // The mel-buffer byte cap still rejects oversized custom preprocessor
-        // shapes within `MAX_ENCODER_CHUNKS`.
+        // shapes of a single chunk.
         let wide = Preprocessor {
             feature_size: 200_000,
             ..tiny_preprocessor()

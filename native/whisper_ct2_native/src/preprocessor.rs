@@ -224,6 +224,10 @@ impl Preprocessor {
                 if end > padded.len() {
                     break;
                 }
+                // A short clip is mostly zero padding, and its mel is already 0.
+                if padded[start..end].iter().all(|&s| s == 0.0) {
+                    continue;
+                }
                 for i in 0..self.n_fft {
                     frame_buf[i] = Complex32::new(padded[start + i] * window[i], 0.0);
                 }

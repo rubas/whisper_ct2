@@ -158,7 +158,6 @@ defmodule WhisperCt2Test do
       for opts <- [
             [num_threads_per_replica: 4_294_967_296],
             [max_queued_batches: 2_147_483_648],
-            [cpu_core_offset: -2_147_483_649],
             [device_indices: [2_147_483_648]]
           ] do
         assert {:error, %Error{reason: :invalid_request, message: msg}} =
@@ -192,14 +191,9 @@ defmodule WhisperCt2Test do
       assert msg =~ ":device_indices"
     end
 
-    test "accepts max_queued_batches and cpu_core_offset" do
-      assert {:error, %Error{reason: reason}} =
-               WhisperCt2.load_model("/no/such/dir",
-                 max_queued_batches: 2,
-                 cpu_core_offset: 4
-               )
-
-      assert reason == :invalid_request
+    test "accepts max_queued_batches" do
+      assert {:error, %Error{reason: :invalid_request, message: "model path" <> _}} =
+               WhisperCt2.load_model("/no/such/dir", max_queued_batches: 2)
     end
   end
 
