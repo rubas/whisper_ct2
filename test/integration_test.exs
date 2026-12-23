@@ -104,6 +104,56 @@ defmodule WhisperCt2.IntegrationTest do
     assert t1.language == "en" and t2.language == "en"
   end
 
+  describe "input longer than one encoder window of 16 chunks" do
+    # Each clip fills one 30 s chunk, so chunk 17 starts the second window.
+    setup %{audio_pcm: jfk} do
+      padding = silent_pcm(16_000 * 30 - div(byte_size(jfk), 4))
+      %{chunk: jfk <> padding}
+    end
+
+    test "transcribe/3 keeps the text and the times of every chunk", %{model: model, chunk: chunk} do
+      opts = [language: "en", word_timestamps: true]
+      assert {:ok, single} = WhisperCt2.transcribe(model, {:pcm_f32, chunk}, opts)
+      assert {:ok, long} = WhisperCt2.transcribe(model, {:pcm_f32, String.duplicate(chunk, 18)}, opts)
+
+      assert long.duration_s == 540.0
+      assert single.segments != []
+      assert length(long.segments) == 18 * length(single.segments)
+
+      for {segments, index} <- long.segments |> Enum.chunk_every(length(single.segments)) |> Enum.with_index(),
+          {got, want} <- Enum.zip(segments, single.segments) do
+        assert got.text == want.text
+        assert_in_delta got.start, want.start + index * 30, 0.01
+        assert_in_delta got.end, want.end + index * 30, 0.01
+        assert Enum.map(got.words, & &1.text) == Enum.map(want.words, & &1.text)
+        assert_in_delta hd(got.words).start, hd(want.words).start + index * 30, 0.05
+      end
+    end
+
+    test "transcribe_batch/3 keeps the order of the audios", %{model: model, audio: audio} do
+      silence = {:pcm_f32, silent_pcm(16_000)}
+      audios = List.duplicate(silence, 16) ++ [audio, silence]
+
+      assert {:ok, results} = WhisperCt2.transcribe_batch(model, audios, language: "en")
+      assert length(results) == 18
+      assert normalised(Enum.at(results, 16).text) =~ "ask not what your country can do for you"
+      refute Enum.any?(List.delete_at(results, 16), &(normalised(&1.text) =~ "country"))
+    end
+
+    test "a call stops when its caller dies", %{model: model, audio: audio, chunk: chunk} do
+      long = {:pcm_f32, String.duplicate(chunk, 80)}
+      {pid, ref} = spawn_monitor(fn -> WhisperCt2.transcribe(model, long, language: "en") end)
+      Process.sleep(1_000)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+      # The model takes one call at a time, so this one waits for the first.
+      {elapsed_us, {:ok, _}} = :timer.tc(fn -> WhisperCt2.transcribe(model, audio, language: "en") end)
+      {full_us, {:ok, _}} = :timer.tc(fn -> WhisperCt2.transcribe(model, long, language: "en") end)
+      assert elapsed_us < div(full_us, 2)
+    end
+  end
+
   test "transcribe_batch aligns a batch containing a silence-only audio",
        %{model: model, audio: audio} do
     # The silent audio's chunk contributes an empty (or hallucination-only)
@@ -549,6 +599,14 @@ defmodule WhisperCt2.IntegrationTest do
       refute noise_lang == "en"
       assert Enum.map(batched, & &1.language) == Enum.map(singles, & &1.language)
       assert Enum.map(batched, &normalised(&1.text)) == Enum.map(singles, &normalised(&1.text))
+    end
+
+    test "transcribe_batch detects the language of an audio in the second encoder window",
+         %{model: model, audio: {:pcm_f32, jfk}} do
+      long = {:pcm_f32, String.duplicate(jfk, 46)}
+      assert {:ok, [first, second]} = WhisperCt2.transcribe_batch(model, [long, {:pcm_f32, jfk}])
+      assert first.language == "en" and second.language == "en"
+      assert normalised(second.text) =~ "country"
     end
 
     test "word_timestamps align within the clip on the multilingual model",

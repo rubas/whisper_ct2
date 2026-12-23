@@ -37,8 +37,9 @@ release stays in the repo.
 - The NIF calls `ct2rs_sys::Whisper` directly and owns the mel filterbank,
   the prompt, and the word alignment. The high-level `ct2rs::Whisper` wrapper
   takes no `initial_prompt` or `prefix` and no batch of several audios.
-- `transcribe_batch/3` puts every chunk of every audio into one storage view,
-  so the encoder runs once for the whole batch.
+- `transcribe_batch/3` runs the chunks of all audios in windows of 16. The
+  encoder runs once per window, and language detection, decoding and alignment
+  share that output. A larger window needs hundreds of gigabytes on long audio.
 - English-only checkpoints (`*.en`) get only `<|startoftranscript|>` as the
   start of the prompt. Multilingual checkpoints also get the language token
   and `<|transcribe|>`. `PromptParts::build` in `tokens.rs` holds this branch.

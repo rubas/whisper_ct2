@@ -566,7 +566,7 @@ fn nif_transcribe_batch<'a>(
     let result = run_with_panic_protection(|| {
         // Budget first: reject an oversized batch before `decode_pcm_f32`
         // copies every binary into a `Vec<f32>`.
-        let feature_elements = transcribe::validate_feature_budget(
+        transcribe::validate_feature_budget(
             &model.preprocessor,
             samples_bins.iter().map(|bin| bin.len() / 4),
         )?;
@@ -586,8 +586,8 @@ fn nif_transcribe_batch<'a>(
             &model.preprocessor,
             &model.specials,
             &audios,
-            feature_elements,
             &request,
+            || env.is_process_alive(env.pid()),
         )?;
         Ok(transcriptions
             .into_iter()

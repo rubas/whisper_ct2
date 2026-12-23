@@ -96,9 +96,10 @@ has no audio decoder. To convert a file once:
 ffmpeg -i input.mp3 -ar 16000 -ac 1 -f f32le output.pcm
 ```
 
-The library splits audio longer than 30 s into Whisper windows. The encoder
-runs once for all chunks, up to 16 chunks per call, which is 8 minutes of
-30 s windows. Longer audio returns `:invalid_request`.
+The library splits audio longer than 30 s into Whisper chunks and runs them
+in groups of 16, so a long recording needs no more model memory than 8 minutes
+of audio. One call takes up to 11 hours. When the calling process dies, the
+work stops before the next group.
 
 ### Batches and word timestamps
 
@@ -117,9 +118,8 @@ turns =
   WhisperCt2.transcribe_batch(model, turns, language: "en", word_timestamps: true)
 ```
 
-`transcribe_batch/3` puts every chunk of every input into one encoder forward
-pass, up to 16 chunks in total across all inputs. Each clip uses at least one
-chunk, so split larger batches into separate calls to avoid `:invalid_request`.
+`transcribe_batch/3` puts up to 16 chunks into one encoder forward pass, also
+from different inputs. Each clip uses at least one chunk.
 `:word_timestamps` adds one batched DTW alignment pass and adds `%Word{}`
 entries to each segment.
 

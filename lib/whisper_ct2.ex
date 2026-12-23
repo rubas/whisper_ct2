@@ -34,10 +34,10 @@ defmodule WhisperCt2 do
   use `ffmpeg`, a dedicated library, or your platform's audio stack
   before calling in.
 
-  Audio longer than the Whisper 30 s window is chunked internally; the
-  encoder runs once across every chunk in the batch. Diarization-driven
-  workflows that need many short splices should use
-  `transcribe_batch/3`.
+  Audio longer than the Whisper 30 s window is chunked internally and runs
+  in groups of 16 chunks, so the model needs no more memory for an hour of
+  audio than for 8 minutes. Diarization-driven workflows that need many
+  short splices should use `transcribe_batch/3`.
   """
 
   alias WhisperCt2.{Error, Model, Native, Segment, Transcription, Word}
@@ -235,9 +235,8 @@ defmodule WhisperCt2 do
   end
 
   @doc """
-  Transcribes a list of audios in one batched `generate` call. Every
-  chunk of every input shares a single encoder forward pass; output
-  preserves input order.
+  Transcribes a list of audios. Chunks of different audios share encoder
+  passes of up to 16 chunks; output preserves input order.
 
   Options are the same as `transcribe/3`. `:language` applies to every
   audio in the batch; pass `nil` to auto-detect per-audio.

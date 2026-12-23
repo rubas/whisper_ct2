@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `transcribe/3` and `transcribe_batch/3` take long audio and large batches
+  again. They run the chunks in groups of 16, so the memory of the model stays
+  at the limit that 0.8.0 set. 0.8.0 returned `:invalid_request` above 16
+  chunks, which is 8 minutes of audio. The limit is now the 2 GiB of the mel
+  buffer, which holds 18.6 hours with 80 mel bins and 11.6 hours with 128.
+- A transcription stops before its next group of chunks when the calling
+  process dies. Before, it ran to the end and blocked the model for other
+  callers.
+
 ## 0.8.0 - 2026-12-23
 
 ### Fixed
