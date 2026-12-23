@@ -124,8 +124,7 @@ def write_fixture(out_dir: Path, fe: FeatureExtractor, audio: np.ndarray) -> dic
     (out_dir / "mel.f32").write_bytes(mel_bytes)
 
     # Embed the exact mel filterbank faster-whisper used so the Rust loader
-    # picks it up via `preprocessor_config.json` instead of falling back to
-    # the `mel_spec` crate's filterbank.
+    # picks it up via `preprocessor_config.json` instead of computing its own.
     config = {
         "feature_size": feature_size,
         "hop_length": int(fe.hop_length),

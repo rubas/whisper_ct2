@@ -3,17 +3,15 @@
 //! little-endian IEEE-754 `f32` mono at 16 kHz, chunked into Whisper
 //! 30 s windows internally.
 
-// `deny` rather than `forbid`: ndarray's `s!` macro expands to code that
-// uses `#[allow(unsafe_code)]` internally. Our own code stays unsafe-free
-// (cargo will still error on any unsafe block we write).
+// `deny` rather than `forbid`: only the test-only `enif_stubs` allows it.
 #![deny(unsafe_code)]
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use ct2rs_sys::{ComputeType, Config, Device, Whisper, WhisperOptions, get_device_count};
-use parking_lot::Mutex;
 use rustler::types::binary::Binary;
 use rustler::{Encoder, Env, NifMap, ResourceArc, Term};
 use tokenizers::Tokenizer;
@@ -573,7 +571,9 @@ fn nif_transcribe_batch<'a>(
         let request = build_request(&opts);
 
         // Lock before the decode, so waiting callers hold no copy of their PCM.
-        let whisper = model.whisper.lock();
+        // After a panic in an earlier call the model still works, so ignore the
+        // poison.
+        let whisper = model.whisper.lock().unwrap_or_else(PoisonError::into_inner);
         let decoded: Vec<Vec<f32>> = samples_bins
             .iter()
             .map(|bin| decode_pcm_f32(bin.as_slice()))
