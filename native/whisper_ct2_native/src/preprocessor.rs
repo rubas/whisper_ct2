@@ -186,13 +186,13 @@ impl Preprocessor {
         // Each mel row is a narrow triangle, so the projection sums only the
         // range from its first to its last non-zero weight. The skipped
         // terms are exact zeros, so the sums stay bit-identical.
-        let bands: Vec<(usize, usize)> = self
+        let bands: Vec<(usize, &[f64])> = self
             .mel_filters
             .iter()
             .map(|row| {
                 let start = row.iter().position(|&w| w != 0.0).unwrap_or(0);
                 let end = row.iter().rposition(|&w| w != 0.0).map_or(0, |k| k + 1);
-                (start, end)
+                (start, &row[start..end])
             })
             .collect();
 
@@ -221,10 +221,9 @@ impl Preprocessor {
                     *p = f64::from(bin.re) * f64::from(bin.re)
                         + f64::from(bin.im) * f64::from(bin.im);
                 }
-                for (m, &(start, end)) in bands.iter().enumerate() {
-                    let weights = &self.mel_filters[m][start..end];
+                for (m, &(start, weights)) in bands.iter().enumerate() {
                     let mut sum = 0.0_f64;
-                    for (w, p) in weights.iter().zip(&power[start..end]) {
+                    for (w, p) in weights.iter().zip(&power[start..]) {
                         sum += w * p;
                     }
                     mel_chunk[m * self.nb_max_frames + f] = sum as f32;
