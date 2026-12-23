@@ -4,7 +4,8 @@
 
 ### Changed
 
-- A source build compiles 36 fewer crates.
+- A source build compiles 47 fewer crates, and no longer builds the C
+  library oniguruma.
 
 ## 0.8.2 - 2026-12-23
 

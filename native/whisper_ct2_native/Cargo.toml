@@ -13,9 +13,9 @@ rustler = "0.39.0"
 # The NIF calls only the raw CTranslate2 bindings, which ct2rs 0.11 moved
 # into ct2rs-sys. The ct2rs crate adds only its high-level wrappers.
 ct2rs-sys = { version = "0.12.0", default-features = false, features = ["ruy", "cuda-small-binary"] }
-# Only the `onig` regex engine of the default features: the others serve
-# training and progress bars.
-tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+# Whisper needs only the BPE model. `convert` reads the 1.0 file format,
+# which the tokenizer.json of the Whisper models has.
+tokenizers = { version = "1.0", default-features = false, features = ["bpe", "convert"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
