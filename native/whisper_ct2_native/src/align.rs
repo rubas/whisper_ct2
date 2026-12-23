@@ -41,7 +41,7 @@ use anyhow::{Result, anyhow};
 use ct2rs_sys::{StorageView, Whisper};
 use tokenizers::Tokenizer;
 
-use crate::tokens::SubSegment;
+use crate::tokens::{SubSegment, decode_ids};
 
 /// One word with absolute time span.
 #[derive(Debug)]
@@ -224,7 +224,6 @@ pub(crate) fn align_batch(
 /// chunk; conversion to absolute seconds happens in `materialise_word`.
 struct PreWord {
     text: String,
-    tokens: Vec<u32>,
     probs: Vec<f32>,
     start_frame: usize,
     /// First frame of the next pre-word (or `last_token_frame + 1` for the
@@ -308,7 +307,7 @@ fn split_tokens_on_unicode(
             u32::try_from(id).map_err(|_| anyhow!("token id {id} exceeds u32"))
         })
         .collect::<Result<Vec<u32>>>()?;
-    let decoded_full: Vec<char> = decode_text(inner, &ids_u32)?.chars().collect();
+    let decoded_full: Vec<char> = decode_ids(inner, &ids_u32)?.chars().collect();
 
     let mut out: Vec<SubWord> = Vec::new();
     let mut current_ids: Vec<u32> = Vec::new();
@@ -318,7 +317,7 @@ fn split_tokens_on_unicode(
     for (pos, &id) in ids_u32.iter().enumerate() {
         current_ids.push(id);
         current_indices.push(span.start + pos);
-        let decoded = decode_text(inner, &current_ids)?;
+        let decoded = decode_ids(inner, &current_ids)?;
         let dangling = decoded
             .chars()
             .position(|c| c == REPLACEMENT_CHAR)
@@ -338,17 +337,11 @@ fn split_tokens_on_unicode(
     // dropping their tokens' timing slots.
     if !current_indices.is_empty() {
         out.push(SubWord {
-            text: decode_text(inner, &current_ids)?,
+            text: decode_ids(inner, &current_ids)?,
             flat_indices: current_indices,
         });
     }
     Ok(out)
-}
-
-fn decode_text(inner: &Tokenizer, ids: &[u32]) -> Result<String> {
-    inner
-        .decode(ids, true)
-        .map_err(|e| anyhow!("failed to decode tokens: {e}"))
 }
 
 /// Groups a chunk's tokens into pre-words. Token runs come from
@@ -384,7 +377,6 @@ fn group_pre_words(
                 Some(w) if !starts_word => {
                     w.text.push_str(&sub_word.text);
                     for &idx in &sub_word.flat_indices {
-                        w.tokens.push(token_ids[idx] as u32);
                         w.probs.push(token_probs[idx]);
                     }
                 }
@@ -394,11 +386,6 @@ fn group_pre_words(
                     }
                     let frame = token_frames[sub_word.flat_indices[0]];
                     current = Some(PreWord {
-                        tokens: sub_word
-                            .flat_indices
-                            .iter()
-                            .map(|&idx| token_ids[idx] as u32)
-                            .collect(),
                         probs: sub_word
                             .flat_indices
                             .iter()
@@ -502,15 +489,13 @@ fn merge_punctuations(words: &mut Vec<PreWord>) {
         let candidate = is_single_char_member(&words[iu].text, PREPEND_PUNCT)
             && words[iu].text.starts_with(' ');
         if candidate {
-            // Move prev's tokens/probs into following (j), inherit start.
+            // Move prev's probs into following (j), inherit start.
             let prev_text = std::mem::take(&mut words[iu].text);
-            let prev_tokens = std::mem::take(&mut words[iu].tokens);
             let prev_probs = std::mem::take(&mut words[iu].probs);
             let prev_start = words[iu].start_frame;
 
             let following = &mut words[j];
             following.text = prev_text + &following.text;
-            following.tokens = [prev_tokens, std::mem::take(&mut following.tokens)].concat();
             following.probs = [prev_probs, std::mem::take(&mut following.probs)].concat();
             following.start_frame = prev_start;
         } else {
@@ -529,12 +514,10 @@ fn merge_punctuations(words: &mut Vec<PreWord>) {
             && !words[j].text.starts_with(' ');
         if mergeable {
             let foll_text = std::mem::take(&mut words[j].text);
-            let foll_tokens = std::mem::take(&mut words[j].tokens);
             let foll_probs = std::mem::take(&mut words[j].probs);
 
             let previous = &mut words[i];
             previous.text.push_str(&foll_text);
-            previous.tokens.extend(foll_tokens);
             previous.probs.extend(foll_probs);
             // previous.end_frame is left alone: it already equals the
             // punctuation word's start_frame (== the punct token's frame).
@@ -610,7 +593,6 @@ mod tests {
     fn make_pre_word(start: usize, end: usize, text: &str) -> PreWord {
         PreWord {
             text: text.to_owned(),
-            tokens: vec![1],
             probs: vec![1.0],
             start_frame: start,
             end_frame: end,
@@ -859,7 +841,6 @@ mod tests {
         let words = group(&tokenizer, &[8, 6, 7], Some(40), false);
         assert_eq!(words.len(), 1);
         assert_eq!(words[0].text, " fö");
-        assert_eq!(words[0].tokens, vec![8, 6, 7]);
         assert_eq!(words[0].probs.len(), 3);
     }
 

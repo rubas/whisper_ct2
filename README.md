@@ -23,8 +23,9 @@ GitHub release of this version. You need no Rust toolchain and no CMake.
 
 To build from source instead, set `WHISPER_CT2_BUILD=1`, or set
 `config :rustler_precompiled, :force_build, whisper_ct2: true` in your
-project. The first source build of CTranslate2 takes about 10 minutes and
-needs:
+project. Add `{:rustler, ">= 0.37.0", runtime: false}` to your own deps, because
+the package only declares it as optional. The first source build of CTranslate2
+takes about 10 minutes and needs:
 
 - Rust 1.98 or later (`rustup`)
 - `cmake`, `make`, and a C++17 compiler
@@ -46,7 +47,8 @@ preprocessor_config.json
 
 The [`Systran/faster-whisper-*`](https://huggingface.co/Systran) repositories
 have the first four files, but not `preprocessor_config.json`. Copy that file
-from any `openai/whisper-*` repository; all Whisper sizes use the same one:
+from the `openai/whisper-*` repository of the same size, because `large-v3` and
+`large-v3-turbo` use 128 mel bins and the other sizes 80:
 
 ```bash
 uvx hf download Systran/faster-whisper-tiny.en \
@@ -87,10 +89,10 @@ of each word.
 little-endian, mono `f32` samples in the range `-1.0..1.0`, at the sample rate
 of the model. Every published Whisper checkpoint uses 16 kHz.
 
-The library returns an `:invalid_request` error for every other input, such as
-a path, WAV or MP3 bytes, or 44.1 kHz audio. It also rejects NaN and infinite
-samples, which usually come from a bug in the upstream decoder. The library
-has no audio decoder. To convert a file once:
+The library returns an `:invalid_request` error for a path and for NaN and
+infinite samples, which usually come from a bug in the upstream decoder. It
+can't tell the sample rate or the format of a binary, so WAV or MP3 bytes and
+44.1 kHz samples give wrong text and times. To convert a file once:
 
 ```bash
 ffmpeg -i input.mp3 -ar 16000 -ac 1 -f f32le output.pcm
@@ -135,7 +137,7 @@ WhisperCt2.transcribe(model, {:pcm_f32, talk_pcm},
 
 `:initial_prompt` adds text before the audio (through `<|startofprev|>`), so
 the decoder prefers the words and style of that text. `:prefix` sets the start
-of the transcript. Like faster-whisper, the library keeps the last
+of the transcript of each audio. Like faster-whisper, the library keeps the last
 `min(max_length, 448) / 2 - 1` tokens of the prompt and the first
 `min(max_length, 448) / 2 - 1` tokens of the prefix. At the default
 `:max_length` of 448, that is 223 tokens each. 448 is the position count of
@@ -149,7 +151,7 @@ the decoder, so a long prompt cannot use up the output tokens.
 | ------------------------------ | ------------------- | ------------------------------------------------------ |
 | `:language`                    | `String.t \| nil`   | ISO code (`"en"`). `nil` auto-detects on multilingual. |
 | `:initial_prompt`              | `String.t \| nil`   | Free-text context prepended via `<\|startofprev\|>`.   |
-| `:prefix`                      | `String.t \| nil`   | Forced text the generation must start with.            |
+| `:prefix`                      | `String.t \| nil`   | Forced text the transcript must start with.            |
 | `:word_timestamps`             | `boolean`           | Attach per-word timing via a batched DTW alignment.    |
 | `:with_timestamps`             | `boolean`           | Emit `<\|t_..\|>` segment timestamps (default `true`). `false` for fine-tunes that emit plain text. |
 | `:beam_size`                   | `pos_integer`       | Beam-search width.                                     |

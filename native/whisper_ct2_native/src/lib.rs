@@ -94,8 +94,6 @@ struct WhisperResource {
     tokenizer: Tokenizer,
     preprocessor: Preprocessor,
     specials: SpecialTokens,
-    sampling_rate: usize,
-    n_samples: usize,
     multilingual: bool,
     device: &'static str,
     compute_type: &'static str,
@@ -110,7 +108,6 @@ struct LoadOpts {
     device_indices: Option<Vec<i32>>,
     num_threads_per_replica: Option<u32>,
     max_queued_batches: Option<i32>,
-    cpu_core_offset: Option<i32>,
 }
 
 #[derive(NifMap)]
@@ -389,9 +386,6 @@ fn nif_load_model(env: Env<'_>, path: String, opts: LoadOpts) -> Term<'_> {
         if let Some(v) = opts.max_queued_batches {
             config.max_queued_batches = v;
         }
-        if let Some(v) = opts.cpu_core_offset {
-            config.cpu_core_offset = v;
-        }
 
         let whisper = Whisper::new(&path_buf, config).map_err(|reason| {
             NativeError::new("load_error", "failed to load Whisper model")
@@ -420,8 +414,16 @@ fn nif_load_model(env: Env<'_>, path: String, opts: LoadOpts) -> Term<'_> {
                 .with_detail("path", path.clone())
         })?;
 
-        let sampling_rate = preprocessor.sampling_rate;
-        let n_samples = preprocessor.n_samples;
+        if preprocessor.feature_size != whisper.n_mels() {
+            return Err(NativeError::new(
+                "load_error",
+                "preprocessor_config.json is for another model size",
+            )
+            .with_detail("feature_size", preprocessor.feature_size.to_string())
+            .with_detail("model_n_mels", whisper.n_mels().to_string())
+            .with_detail("path", path.clone()));
+        }
+
         let multilingual = whisper.is_multilingual();
 
         Ok(ResourceArc::new(WhisperResource {
@@ -429,8 +431,6 @@ fn nif_load_model(env: Env<'_>, path: String, opts: LoadOpts) -> Term<'_> {
             tokenizer,
             preprocessor,
             specials,
-            sampling_rate,
-            n_samples,
             multilingual,
             device: device_label(device),
             compute_type: compute_type_label(compute_type),
@@ -446,8 +446,8 @@ fn nif_load_model(env: Env<'_>, path: String, opts: LoadOpts) -> Term<'_> {
 fn nif_model_info(env: Env<'_>, model: ResourceArc<WhisperResource>) -> Term<'_> {
     let result = run_with_panic_protection(|| {
         Ok(ModelInfo {
-            sampling_rate: model.sampling_rate,
-            n_samples: model.n_samples,
+            sampling_rate: model.preprocessor.sampling_rate,
+            n_samples: model.preprocessor.n_samples,
             multilingual: model.multilingual,
             device: model.device.to_owned(),
             compute_type: model.compute_type.to_owned(),

@@ -12,6 +12,22 @@
 - A transcription stops before its next group of chunks when the calling
   process dies. Before, it ran to the end and blocked the model for other
   callers.
+- A clip shorter than 30 s skips the feature work for its silent padding.
+- The package installs next to rustler 0.37.
+
+### Fixed
+
+- `:prefix` applies only to the start of each audio. Before, the model had to
+  start every 30 s chunk with it, so a long transcript repeated the text.
+- `load_model/2` returns `:load_error` when `preprocessor_config.json` has
+  another number of mel bins than the model, such as the file of `tiny` with
+  `large-v3`. Before, the load succeeded and every transcription failed.
+
+### Removed
+
+- The `:cpu_core_offset` option of `load_model/2`. Except in a Linux build
+  without oneDNN, CTranslate2 rejects it after it has started its thread, which
+  ended the whole VM.
 
 ## 0.8.0 - 2026-12-23
 

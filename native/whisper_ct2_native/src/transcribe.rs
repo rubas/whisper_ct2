@@ -279,7 +279,7 @@ pub(crate) fn transcribe_many(
 
         let prompts: Vec<Vec<String>> = window
             .iter()
-            .map(|&(audio_idx, _)| {
+            .map(|&(audio_idx, within)| {
                 PromptParts {
                     sot: SOT,
                     startofprev: STARTOFPREV,
@@ -287,7 +287,8 @@ pub(crate) fn transcribe_many(
                     transcribe: TRANSCRIBE,
                     no_timestamps: NO_TIMESTAMPS,
                     initial_prompt: &initial_prompt_tokens,
-                    prefix: &prefix_tokens,
+                    // Like faster-whisper, only the start of an audio takes the prefix.
+                    prefix: if within == 0 { &prefix_tokens } else { &[] },
                     with_timestamps: emit_timestamps,
                     multilingual,
                     max_length: request.options.max_length,
@@ -295,13 +296,9 @@ pub(crate) fn transcribe_many(
                 .build()
             })
             .collect();
-        let prompt_refs: Vec<Vec<&str>> = prompts
-            .iter()
-            .map(|p| p.iter().map(String::as_str).collect())
-            .collect();
 
         let window_generated = whisper
-            .generate(&encoder_output, &prompt_refs, &opts)
+            .generate(&encoder_output, &prompts, &opts)
             .map_err(|e| anyhow!("Whisper::generate failed: {e}"))?;
         if window_generated.len() != window.len() {
             return Err(anyhow!(

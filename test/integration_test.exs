@@ -104,6 +104,23 @@ defmodule WhisperCt2.IntegrationTest do
     assert t1.language == "en" and t2.language == "en"
   end
 
+  @tag :tmp_dir
+  test "load_model/2 rejects the preprocessor_config.json of another model size", %{model: model, tmp_dir: dir} do
+    config = Path.join(dir, "preprocessor_config.json")
+
+    for name <- File.ls!(model.path) do
+      source = Path.join(model.path, name)
+      File.ln_s!(source, Path.join(dir, name))
+    end
+
+    large_v3 = config |> File.read!() |> JSON.decode!() |> Map.delete("mel_filters") |> Map.put("feature_size", 128)
+    File.rm!(config)
+    File.write!(config, JSON.encode!(large_v3))
+
+    assert {:error, %WhisperCt2.Error{reason: :load_error, message: message}} = WhisperCt2.load_model(dir)
+    assert message =~ "preprocessor_config.json"
+  end
+
   describe "input longer than one encoder window of 16 chunks" do
     # Each clip fills one 30 s chunk, so chunk 17 starts the second window.
     setup %{audio_pcm: jfk} do
@@ -135,9 +152,19 @@ defmodule WhisperCt2.IntegrationTest do
       audios = List.duplicate(silence, 16) ++ [audio, silence]
 
       assert {:ok, results} = WhisperCt2.transcribe_batch(model, audios, language: "en")
-      assert length(results) == 18
-      assert normalised(Enum.at(results, 16).text) =~ "ask not what your country can do for you"
-      refute Enum.any?(List.delete_at(results, 16), &(normalised(&1.text) =~ "country"))
+      assert Enum.count(results) == Enum.count(audios)
+
+      {speech, silent} = List.pop_at(results, 16)
+      assert normalised(speech.text) =~ "ask not what your country can do for you"
+      refute Enum.any?(silent, &(normalised(&1.text) =~ "country"))
+    end
+
+    test "only the start of an audio takes the prefix", %{model: model, chunk: chunk} do
+      two_chunks = {:pcm_f32, chunk <> chunk}
+      opts = [language: "en", prefix: "Welcome back."]
+      assert {:ok, %{text: text}} = WhisperCt2.transcribe(model, two_chunks, opts)
+      assert [_, rest] = String.split(text, "Welcome back.")
+      assert normalised(rest) =~ "ask not"
     end
 
     test "a call stops when its caller dies", %{model: model, audio: audio, chunk: chunk} do
